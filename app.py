@@ -6403,7 +6403,8 @@ if selected_signal == "L":
     from signal_land import render_signal_l
     from signal_site_ui import get_active_site as _l_active_site
     try:
-        render_signal_l(_l_active_site(), get_due_diligence(), lookup_parcel=lookup_parcel)
+        render_signal_l(_l_active_site(), get_due_diligence(), lookup_parcel=lookup_parcel,
+                        api_key=_land_data_api_key())
     except Exception as _l_exc:
         st.error(f"Land analysis could not run: {_l_exc}")
 
