@@ -764,6 +764,53 @@ section[data-testid="stSidebar"] input {
 div[data-testid="stRadio"] label p,
 div[data-testid="stCheckbox"] label p { color: #171923; }
 
+/* Broad override so no theme (light or dark) can draw dark input fields. */
+.stApp [data-baseweb="input"],
+.stApp [data-baseweb="base-input"],
+.stApp [data-baseweb="textarea"],
+.stApp [data-baseweb="select"] > div,
+.stApp [data-testid="stTextInputRootElement"],
+.stApp [data-testid="stNumberInputContainer"],
+.stApp [data-testid="stNumberInput"] > div > div,
+.stApp input:not([type="radio"]):not([type="checkbox"]),
+.stApp textarea {
+    background-color: #FFFFFF !important;
+    color: #171923 !important;
+    -webkit-text-fill-color: #171923 !important;
+}
+.stApp [data-baseweb="input"],
+.stApp [data-baseweb="textarea"],
+.stApp [data-baseweb="select"] > div {
+    border: 1px solid #D8D0C9 !important;
+    border-radius: 10px !important;
+}
+.stApp [data-baseweb="select"] *,
+.stApp [data-baseweb="input"] *:not(button):not(button *) {
+    color: #171923 !important;
+    -webkit-text-fill-color: #171923 !important;
+}
+.stApp input::placeholder, .stApp textarea::placeholder {
+    color: #8A8490 !important;
+    -webkit-text-fill-color: #8A8490 !important;
+}
+/* Radio buttons: light circle when unselected, red when selected. */
+.stApp [data-baseweb="radio"] > div:first-child {
+    background-color: #FFFFFF !important;
+    border: 2px solid #BDB4AD !important;
+}
+.stApp [data-baseweb="radio"]:has(input:checked) > div:first-child {
+    background-color: #FFFFFF !important;
+    border: 5px solid #E8392D !important;
+}
+.stApp [data-baseweb="checkbox"] > span:first-child {
+    background-color: #FFFFFF !important;
+    border-color: #BDB4AD !important;
+}
+.stApp [data-baseweb="checkbox"]:has(input:checked) > span:first-child {
+    background-color: #E8392D !important;
+    border-color: #E8392D !important;
+}
+
 /* SIGNAL navigation styles are scoped to .st-key-signal_header above so other radio widgets remain unchanged. */
 
 @media (max-width: 768px) {
