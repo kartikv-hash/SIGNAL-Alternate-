@@ -2844,676 +2844,684 @@ if selected_signal == "A":
 # ============================================================
 
 if selected_signal == "G":
-    st.markdown(
-        '<div class="section-title">G — Grid & Nodal Positioning Insights</div>',
-        unsafe_allow_html=True,
-    )
-    st.markdown(
-        "Explore transmission infrastructure and analyze historical nodal prices. "
-        "Local transmission files are colored by their reported voltage; uploaded LMP data is analyzed as supplied."
-    )
-
-    # Render grid geometry supplied in the repository or uploaded in the sidebar.
-    if transmission_groups or not grid_points.empty:
-        grid_fig = go.Figure()
-        grid_traces, _grid_color_map = transmission_line_traces(transmission_groups)
-        for _trace in grid_traces:
-            grid_fig.add_trace(_trace)
-
-        if not grid_points.empty:
-            _valid_grid_points = grid_points.copy()
-            _valid_grid_points["latitude"] = pd.to_numeric(_valid_grid_points["latitude"], errors="coerce")
-            _valid_grid_points["longitude"] = pd.to_numeric(_valid_grid_points["longitude"], errors="coerce")
-            _valid_grid_points = _valid_grid_points.dropna(subset=["latitude", "longitude"])
-            if not _valid_grid_points.empty:
-                grid_fig.add_trace(
-                    MAP_TRACE_CLASS(
-                        lon=_valid_grid_points["longitude"],
-                        lat=_valid_grid_points["latitude"],
-                        mode="markers",
-                        marker=dict(size=8, color=RED, opacity=0.9),
-                        text=_valid_grid_points["name"].astype(str),
-                        name="Grid points / substations",
-                        hovertemplate="<b>%{text}</b><br>Grid point<extra></extra>",
-                    )
-                )
-
-        _grid_lats = []
-        _grid_lons = []
-        for _segments in transmission_groups.values():
-            for _lons, _lats in _segments:
-                _grid_lons.extend(_lons)
-                _grid_lats.extend(_lats)
-        if not grid_points.empty:
-            _grid_lats.extend(pd.to_numeric(grid_points["latitude"], errors="coerce").dropna().tolist())
-            _grid_lons.extend(pd.to_numeric(grid_points["longitude"], errors="coerce").dropna().tolist())
-        _grid_center, _grid_zoom = fit_map_view(_grid_lats, _grid_lons, height=560, zoom_padding=0.6)
-        grid_fig.update_layout(
-            **{MAP_LAYOUT_KEY: dict(style="open-street-map", center=_grid_center, zoom=_grid_zoom)},
-            height=560,
-            margin=dict(t=15, b=10, l=10, r=10),
-            paper_bgcolor=BG,
-            plot_bgcolor=BG,
-            font=dict(family=FONT, size=12, color=BLACK),
-            legend=dict(bgcolor="rgba(251,249,247,0.92)", title="Voltage / layer"),
-        )
-        st.plotly_chart(grid_fig, use_container_width=True, key="signal_transmission_grid_map")
-        st.caption(
-            f"Loaded {transmission_segment_count:,} line segment(s) and {len(grid_points):,} point record(s) "
-            f"from: {', '.join(transmission_source_names) if transmission_source_names else 'uploaded/repository grid files'}. "
-            "Displayed geometries and voltage labels reflect the supplied dataset; they do not establish available transfer capacity."
-        )
-    else:
-        st.caption("No local transmission geometry is loaded. You can add CSV, GeoJSON, KML or KMZ files using the sidebar; the standalone transmission line map below remains available.")
-
-    st.markdown("### U.S. substation map")
-    # Standalone map component: no MapScaping article, banner, sidebar, or page content.
-    # The live HIFLD-derived ArcGIS feature layer is rendered directly in Leaflet.
-    st.components.v1.html(
-        r"""
-        <!doctype html>
-        <html lang="en">
-        <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-          <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
-          <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
-          <style>
-            html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; font-family:Arial,sans-serif; }
-            #map { width:100%; height:650px; background:#e9eff2; border:1px solid #d6dce2; border-radius:10px; }
-            .leaflet-container { font:12px Arial,sans-serif; }
-            .map-toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 12px; background:rgba(255,255,255,.97); border:1px solid #d8dee6; border-radius:9px; box-shadow:0 2px 12px rgba(16,30,54,.16); max-width:min(680px, calc(100vw - 72px)); }
-            .map-toolbar .map-title { font-size:13px; font-weight:700; letter-spacing:.04em; color:#17263f; margin-right:4px; white-space:nowrap; }
-            .map-toolbar input, .map-toolbar select { height:34px; border:1px solid #cbd3dd; border-radius:6px; padding:0 9px; color:#18263d; background:#fff; font-size:12px; min-width:120px; }
-            .map-toolbar input { width:235px; min-width:150px; }
-            .map-toolbar button { height:34px; border:0; border-radius:6px; padding:0 12px; background:#c8102e; color:#fff; font-weight:700; cursor:pointer; }
-            .map-toolbar button.secondary { background:#263c60; }
-            .map-toolbar button:hover { filter:brightness(.94); }
-            .map-legend { background:rgba(255,255,255,.96); padding:10px 12px; border:1px solid #d8dee6; border-radius:8px; color:#263448; box-shadow:0 2px 10px rgba(16,30,54,.12); line-height:1.65; }
-            .map-legend .legend-title { font-weight:700; font-size:11px; letter-spacing:.04em; margin-bottom:4px; }
-            .legend-dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:7px; border:1px solid rgba(0,0,0,.2); }
-            .map-status { color:#43536a; font-size:11px; padding:4px 7px; background:rgba(255,255,255,.9); border-radius:5px; }
-            .leaflet-popup-content { line-height:1.55; min-width:190px; }
-            .popup-title { font-weight:700; color:#17263f; font-size:13px; margin-bottom:5px; }
-            .popup-grid { display:grid; grid-template-columns:100px 1fr; gap:3px 8px; }
-            .popup-key { color:#66758a; }
-            .popup-val { color:#1f2c40; font-weight:600; overflow-wrap:anywhere; }
-            @media (max-width:700px) {
-              #map { height:590px; }
-              .map-toolbar { max-width:calc(100vw - 58px); }
-              .map-toolbar .map-title { width:100%; }
-              .map-toolbar input { width:100%; flex:1 1 100%; }
-              .map-toolbar select { flex:1 1 140px; }
-            }
-          </style>
-        </head>
-        <body>
-          <div id="map"></div>
-          <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-          <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
-          <script src="https://unpkg.com/esri-leaflet@3.0.19/dist/esri-leaflet.js"></script>
-          <script src="https://unpkg.com/esri-leaflet-cluster@3.0.1/dist/esri-leaflet-cluster.js"></script>
-          <script>
-            (function () {
-              const layerUrl = 'https://services.arcgis.com/HQ0xoN0EzDPBOEci/ArcGIS/rest/services/Substations/FeatureServer/0';
-              const map = L.map('map', { zoomControl:true, preferCanvas:true }).setView([33.3787, -98.2178], 9);
-              L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                maxZoom:19,
-                attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors | Substation data: HIFLD-derived ArcGIS feature layer'
-              }).addTo(map);
-              L.control.scale({ imperial:true, metric:true, position:'bottomleft' }).addTo(map);
-
-              const toolbar = L.control({ position:'topright' });
-              toolbar.onAdd = function () {
-                const div = L.DomUtil.create('div', 'map-toolbar');
-                div.innerHTML = `
-                  <span class="map-title">SUBSTATION EXPLORER</span>
-                  <input id="placeSearch" type="search" placeholder="Search address, city, ZIP or place" aria-label="Search location">
-                  <button id="searchButton" type="button">Search</button>
-                  <select id="voltageFilter" aria-label="Filter by voltage">
-                    <option value="1=1">All voltage classes</option>
-                    <option value="MAX_VOLT >= 345">345 kV and above</option>
-                    <option value="MAX_VOLT >= 100 AND MAX_VOLT < 345">100 to 344 kV</option>
-                    <option value="MAX_VOLT < 100">Below 100 kV</option>
-                    <option value="MAX_VOLT IS NULL">Voltage not recorded</option>
-                  </select>
-                  <button id="locateButton" type="button" class="secondary">My location</button>
-                  <span id="mapStatus" class="map-status">Loading substation layer…</span>
-                `;
-                L.DomEvent.disableClickPropagation(div);
-                L.DomEvent.disableScrollPropagation(div);
-                return div;
-              };
-              toolbar.addTo(map);
-
-              const legend = L.control({ position:'bottomright' });
-              legend.onAdd = function () {
-                const div = L.DomUtil.create('div', 'map-legend');
-                div.innerHTML = `
-                  <div class="legend-title">MAXIMUM OPERATING VOLTAGE</div>
-                  <div><span class="legend-dot" style="background:#c8102e"></span>345 kV and above</div>
-                  <div><span class="legend-dot" style="background:#f28c28"></span>100 to 344 kV</div>
-                  <div><span class="legend-dot" style="background:#2876d2"></span>Below 100 kV</div>
-                  <div><span class="legend-dot" style="background:#9aa3af"></span>Voltage not recorded</div>
-                `;
-                return div;
-              };
-              legend.addTo(map);
-
-              const fields = ['FID','NAME','CITY','STATE','ZIP','TYPE','STATUS','COUNTY','LINES','MAX_VOLT','MIN_VOLT','MAX_INFER','MIN_INFER'];
-              function voltageColor(props) {
-                if (props.MAX_VOLT === null || props.MAX_VOLT === undefined || props.MAX_VOLT === '') return '#9aa3af';
-                const v = Number(props.MAX_VOLT);
-                if (!Number.isFinite(v)) return '#9aa3af';
-                if (v >= 345) return '#c8102e';
-                if (v >= 100) return '#f28c28';
-                return '#2876d2';
-              }
-              function safe(value) {
-                return String(value === null || value === undefined || value === '' ? 'Not recorded' : value)
-                  .replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-              }
-              function popup(feature) {
-                const p = feature.properties || {};
-                const name = p.NAME || 'Unnamed substation';
-                const rows = [
-                  ['City / State', [p.CITY, p.STATE].filter(Boolean).join(', ') || 'Not recorded'],
-                  ['County', p.COUNTY],
-                  ['ZIP', p.ZIP],
-                  ['Max voltage', p.MAX_VOLT === null || p.MAX_VOLT === undefined ? 'Not recorded' : `${p.MAX_VOLT} kV`],
-                  ['Min voltage', p.MIN_VOLT === null || p.MIN_VOLT === undefined ? 'Not recorded' : `${p.MIN_VOLT} kV`],
-                  ['Connected lines', p.LINES],
-                  ['Status', p.STATUS],
-                  ['Facility type', p.TYPE]
-                ];
-                return `<div class="popup-title">${safe(name)}</div><div class="popup-grid">${rows.map(r => `<span class="popup-key">${safe(r[0])}</span><span class="popup-val">${safe(r[1])}</span>`).join('')}</div>`;
-              }
-
-              const substationLayer = L.esri.Cluster.featureLayer({
-                url: layerUrl,
-                where: "TYPE = 'SUBSTATION'",
-                fields: fields,
-                pointToLayer: function (feature, latlng) {
-                  return L.circleMarker(latlng, {
-                    radius:5,
-                    color:'#ffffff',
-                    weight:1.1,
-                    fillColor:voltageColor(feature.properties || {}),
-                    fillOpacity:0.9
-                  });
-                },
-                onEachFeature: function (feature, layer) {
-                  layer.bindPopup(popup(feature));
-                },
-                spiderfyOnMaxZoom:true,
-                showCoverageOnHover:false,
-                removeOutsideVisibleBounds:true,
-                maxClusterRadius:45,
-                chunkedLoading:true
-              });
-              substationLayer.on('loading', function () {
-                const el = document.getElementById('mapStatus');
-                if (el) el.textContent = 'Loading substations in this view…';
-              });
-              substationLayer.on('load', function () {
-                const el = document.getElementById('mapStatus');
-                if (el) {
-                  let n = 0;
-                  substationLayer.eachFeature(function () { n += 1; });
-                  el.textContent = `${n.toLocaleString()} features loaded in view`;
-                }
-              });
-              substationLayer.on('requesterror', function () {
-                const el = document.getElementById('mapStatus');
-                if (el) el.textContent = 'Substation service could not be reached';
-              });
-              substationLayer.addTo(map);
-
-              function searchLocation() {
-                const input = document.getElementById('placeSearch');
-                const query = input.value.trim();
-                const status = document.getElementById('mapStatus');
-                if (!query) { status.textContent = 'Enter an address, city or ZIP'; return; }
-                status.textContent = 'Searching location…';
-                const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=us&q=' + encodeURIComponent(query);
-                fetch(url, { headers: { 'Accept':'application/json' } })
-                  .then(response => { if (!response.ok) throw new Error('Search service unavailable'); return response.json(); })
-                  .then(results => {
-                    if (!results.length) { status.textContent = 'No matching U.S. location found'; return; }
-                    const item = results[0];
-                    map.setView([Number(item.lat), Number(item.lon)], 12);
-                    status.textContent = 'Centered on ' + (item.name || query);
-                  })
-                  .catch(() => { status.textContent = 'Location search unavailable; try a city or ZIP'; });
-              }
-              document.getElementById('searchButton').addEventListener('click', searchLocation);
-              document.getElementById('placeSearch').addEventListener('keydown', function (event) {
-                if (event.key === 'Enter') searchLocation();
-              });
-              document.getElementById('voltageFilter').addEventListener('change', function (event) {
-                substationLayer.setWhere("TYPE = 'SUBSTATION' AND (" + event.target.value + ")");
-              });
-              document.getElementById('locateButton').addEventListener('click', function () {
-                const status = document.getElementById('mapStatus');
-                if (!navigator.geolocation) { status.textContent = 'Location is not supported in this browser'; return; }
-                status.textContent = 'Finding your location…';
-                navigator.geolocation.getCurrentPosition(
-                  pos => { map.setView([pos.coords.latitude, pos.coords.longitude], 12); status.textContent = 'Centered on your location'; },
-                  () => { status.textContent = 'Location permission was not available'; },
-                  { enableHighAccuracy:false, timeout:10000, maximumAge:60000 }
-                );
-              });
-              setTimeout(() => map.invalidateSize(), 250);
-              window.addEventListener('resize', () => map.invalidateSize());
-            })();
-          </script>
-        </body>
-        </html>
-        """,
-        height=665,
-        scrolling=False,
-    )
-    st.caption(
-        "Standalone HIFLD-derived substation feature layer. The underlying ArcGIS layer primarily represents transmission substations at 69 kV and above; lower-voltage coverage may be incomplete. "
-        "Facility locations and attributes are for screening only and do not indicate available interconnection capacity."
-    )
-
-    st.markdown("### U.S. transmission line map")
-    # Standalone transmission map in the same Leaflet style as the substation map.
-    # The MapScaping article describes its interactive map as using the HIFLD
-    # electric power transmission dataset; this component renders the public
-    # ArcGIS line feature layer directly, without embedding the MapScaping page.
-    st.components.v1.html(
-        r"""
-        <!doctype html>
-        <html lang="en">
-        <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-          <style>
-            html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; font-family:Arial,sans-serif; }
-            #map { width:100%; height:650px; background:#e9eff2; border:1px solid #d6dce2; border-radius:10px; }
-            .leaflet-container { font:12px Arial,sans-serif; }
-            .map-toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 12px; background:rgba(255,255,255,.97); border:1px solid #d8dee6; border-radius:9px; box-shadow:0 2px 12px rgba(16,30,54,.16); max-width:min(760px, calc(100vw - 72px)); }
-            .map-toolbar .map-title { font-size:13px; font-weight:700; letter-spacing:.04em; color:#17263f; margin-right:4px; white-space:nowrap; }
-            .map-toolbar input, .map-toolbar select { height:34px; border:1px solid #cbd3dd; border-radius:6px; padding:0 9px; color:#18263d; background:#fff; font-size:12px; min-width:120px; }
-            .map-toolbar input { width:220px; min-width:150px; }
-            .map-toolbar button { height:34px; border:0; border-radius:6px; padding:0 12px; background:#c8102e; color:#fff; font-weight:700; cursor:pointer; }
-            .map-toolbar button.secondary { background:#263c60; }
-            .map-toolbar button:hover { filter:brightness(.94); }
-            .map-legend { background:rgba(255,255,255,.96); padding:10px 12px; border:1px solid #d8dee6; border-radius:8px; color:#263448; box-shadow:0 2px 10px rgba(16,30,54,.12); line-height:1.65; }
-            .map-legend .legend-title { font-weight:700; font-size:11px; letter-spacing:.04em; margin-bottom:4px; }
-            .legend-line { display:inline-block; width:19px; height:0; border-top:4px solid; margin-right:7px; vertical-align:middle; }
-            .map-status { color:#43536a; font-size:11px; padding:4px 7px; background:rgba(255,255,255,.9); border-radius:5px; }
-            .leaflet-popup-content { line-height:1.55; min-width:210px; }
-            .popup-title { font-weight:700; color:#17263f; font-size:13px; margin-bottom:5px; }
-            .popup-grid { display:grid; grid-template-columns:112px 1fr; gap:3px 8px; }
-            .popup-key { color:#66758a; }
-            .popup-val { color:#1f2c40; font-weight:600; overflow-wrap:anywhere; }
-            @media (max-width:700px) {
-              #map { height:590px; }
-              .map-toolbar { max-width:calc(100vw - 58px); }
-              .map-toolbar .map-title { width:100%; }
-              .map-toolbar input { width:100%; flex:1 1 100%; }
-              .map-toolbar select { flex:1 1 170px; }
-            }
-          </style>
-        </head>
-        <body>
-          <div id="map"></div>
-          <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-          <script src="https://unpkg.com/esri-leaflet@3.0.19/dist/esri-leaflet.js"></script>
-          <script>
-            (function () {
-              const layerUrl = 'https://services2.arcgis.com/FiaPA4ga0iQKduv3/arcgis/rest/services/US_Electric_Power_Transmission_Lines/FeatureServer/0';
-              const map = L.map('map', { zoomControl:true, preferCanvas:true }).setView([39.0, -98.0], 4);
-
-              const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                maxZoom:19,
-                attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors | Transmission data: HIFLD-derived ArcGIS feature layer'
-              });
-              // Use OpenStreetMap as the default basemap. CARTO raster tiles now
-              // require an API key, so this standalone map intentionally does not
-              // request CARTO tiles or display a CARTO basemap option.
-              const satellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-                maxZoom:19,
-                attribution:'Tiles &copy; Esri'
-              });
-              const topo = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
-                maxZoom:19,
-                attribution:'Tiles &copy; Esri'
-              });
-              osm.addTo(map);
-              L.control.layers({ 'OpenStreetMap':osm, 'Satellite':satellite, 'Topographic':topo }, null, {collapsed:true, position:'topleft'}).addTo(map);
-              L.control.scale({ imperial:true, metric:true, position:'bottomleft' }).addTo(map);
-
-              const toolbar = L.control({ position:'topright' });
-              toolbar.onAdd = function () {
-                const div = L.DomUtil.create('div', 'map-toolbar');
-                div.innerHTML = `
-                  <span class="map-title">TRANSMISSION LINE EXPLORER</span>
-                  <input id="placeSearch" type="search" placeholder="Search address, city, ZIP or place" aria-label="Search location">
-                  <button id="searchButton" type="button">Search</button>
-                  <select id="voltageFilter" aria-label="Filter by voltage class">
-                    <option value="1=1">All voltage classes</option>
-                    <option value="VOLTAGE > 100">High voltage (&gt;100 kV)</option>
-                    <option value="VOLTAGE >= 35 AND VOLTAGE <= 100">Sub-transmission (35–100 kV)</option>
-                    <option value="VOLTAGE < 35">Distribution (&lt;35 kV)</option>
-                    <option value="VOLTAGE IS NULL">Unknown / other</option>
-                  </select>
-                  <button id="locateButton" type="button" class="secondary">My location</button>
-                  <span id="mapStatus" class="map-status">Loading transmission lines…</span>
-                `;
-                L.DomEvent.disableClickPropagation(div);
-                L.DomEvent.disableScrollPropagation(div);
-                return div;
-              };
-              toolbar.addTo(map);
-
-              const legend = L.control({ position:'bottomright' });
-              legend.onAdd = function () {
-                const div = L.DomUtil.create('div', 'map-legend');
-                div.innerHTML = `
-                  <div class="legend-title">VOLTAGE CLASS</div>
-                  <div><span class="legend-line" style="border-color:#c8102e"></span>High voltage (&gt;100 kV)</div>
-                  <div><span class="legend-line" style="border-color:#f28c28"></span>Sub-transmission (35–100 kV)</div>
-                  <div><span class="legend-line" style="border-color:#24a36b"></span>Distribution (&lt;35 kV)</div>
-                  <div><span class="legend-line" style="border-color:#9aa3af"></span>Unknown / other</div>
-                `;
-                return div;
-              };
-              legend.addTo(map);
-
-              const fields = ['OBJECTID_1','ID','TYPE','STATUS','SOURCE','SOURCEDATE','VAL_METHOD','VAL_DATE','OWNER','VOLTAGE','VOLT_CLASS','INFERRED','SUB_1','SUB_2'];
-              function voltageColor(props) {
-                const value = props.VOLTAGE;
-                if (value === null || value === undefined || value === '') return '#9aa3af';
-                const v = Number(value);
-                if (!Number.isFinite(v)) return '#9aa3af';
-                if (v > 100) return '#c8102e';
-                if (v >= 35) return '#f28c28';
-                return '#24a36b';
-              }
-              function safe(value) {
-                return String(value === null || value === undefined || value === '' ? 'Not recorded' : value)
-                  .replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-              }
-              function popup(feature) {
-                const p = feature.properties || {};
-                const name = p.ID ? `Transmission line ${p.ID}` : 'Transmission line';
-                const rows = [
-                  ['Voltage', p.VOLTAGE === null || p.VOLTAGE === undefined ? 'Not recorded' : `${p.VOLTAGE} kV`],
-                  ['Voltage class', p.VOLT_CLASS],
-                  ['From substation', p.SUB_1],
-                  ['To substation', p.SUB_2],
-                  ['Owner / operator', p.OWNER],
-                  ['Line type', p.TYPE],
-                  ['Operational status', p.STATUS],
-                  ['Data source', p.SOURCE],
-                  ['Validation method', p.VAL_METHOD],
-                  ['Validation date', p.VAL_DATE],
-                  ['Source date', p.SOURCEDATE],
-                  ['Inferred attribute', p.INFERRED]
-                ];
-                return `<div class="popup-title">${safe(name)}</div><div class="popup-grid">${rows.map(r => `<span class="popup-key">${safe(r[0])}</span><span class="popup-val">${safe(r[1])}</span>`).join('')}</div>`;
-              }
-
-              const lineLayer = L.esri.featureLayer({
-                url: layerUrl,
-                where: '1=1',
-                fields: fields,
-                simplifyFactor: 0.5,
-                precision: 5,
-                style: function (feature) {
-                  const color = voltageColor(feature.properties || {});
-                  return { color:color, weight:1.5, opacity:0.86, lineCap:'round', lineJoin:'round' };
-                },
-                onEachFeature: function (feature, layer) {
-                  layer.bindPopup(popup(feature), { maxWidth:340 });
-                }
-              });
-              lineLayer.on('loading', function () {
-                const el = document.getElementById('mapStatus');
-                if (el) el.textContent = 'Loading transmission lines in this view…';
-              });
-              lineLayer.on('load', function () {
-                const el = document.getElementById('mapStatus');
-                if (el) {
-                  let n = 0;
-                  lineLayer.eachFeature(function () { n += 1; });
-                  el.textContent = `${n.toLocaleString()} line features loaded in view`;
-                }
-              });
-              lineLayer.on('requesterror', function () {
-                const el = document.getElementById('mapStatus');
-                if (el) el.textContent = 'Transmission line service could not be reached';
-              });
-              lineLayer.addTo(map);
-
-              function searchLocation() {
-                const input = document.getElementById('placeSearch');
-                const query = input.value.trim();
-                const status = document.getElementById('mapStatus');
-                if (!query) { status.textContent = 'Enter an address, city or ZIP'; return; }
-                status.textContent = 'Searching location…';
-                const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=us&q=' + encodeURIComponent(query);
-                fetch(url, { headers: { 'Accept':'application/json' } })
-                  .then(response => { if (!response.ok) throw new Error('Search service unavailable'); return response.json(); })
-                  .then(results => {
-                    if (!results.length) { status.textContent = 'No matching U.S. location found'; return; }
-                    const item = results[0];
-                    map.setView([Number(item.lat), Number(item.lon)], 10);
-                    status.textContent = 'Centered on ' + (item.name || query);
-                  })
-                  .catch(() => { status.textContent = 'Location search unavailable; try a city or ZIP'; });
-              }
-              document.getElementById('searchButton').addEventListener('click', searchLocation);
-              document.getElementById('placeSearch').addEventListener('keydown', function (event) {
-                if (event.key === 'Enter') searchLocation();
-              });
-              document.getElementById('voltageFilter').addEventListener('change', function (event) {
-                const status = document.getElementById('mapStatus');
-                status.textContent = 'Applying voltage filter…';
-                lineLayer.setWhere(event.target.value);
-              });
-              document.getElementById('locateButton').addEventListener('click', function () {
-                const status = document.getElementById('mapStatus');
-                if (!navigator.geolocation) { status.textContent = 'Location is not supported in this browser'; return; }
-                status.textContent = 'Finding your location…';
-                navigator.geolocation.getCurrentPosition(
-                  pos => { map.setView([pos.coords.latitude, pos.coords.longitude], 10); status.textContent = 'Centered on your location'; },
-                  () => { status.textContent = 'Location permission was not available'; },
-                  { enableHighAccuracy:false, timeout:10000, maximumAge:60000 }
-                );
-              });
-              setTimeout(() => map.invalidateSize(), 250);
-              window.addEventListener('resize', () => map.invalidateSize());
-            })();
-          </script>
-        </body>
-        </html>
-        """,
-        height=665,
-        scrolling=False,
-    )
-    st.caption(
-        "Standalone transmission-line map using the HIFLD-derived ArcGIS feature layer referenced by MapScaping. "
-        "It displays reported line geometry and attributes; voltage labels and source records may be incomplete or outdated. "
-        "This is a screening reference and does not establish available transfer capacity or interconnection rights."
-    )
-
-    # ERCOT nodal workspace is an isolated companion module. It is rendered only
-    # inside SIGNAL G, so the other SIGNAL sections and existing G features remain
-    # unchanged. Keep the module file beside app.py in the GitHub repository.
-    st.markdown('<div class="section-title">ERCOT Bus, Substation & Nodal Intelligence</div>', unsafe_allow_html=True)
-    st.caption(
-        "Search the ERCOT settlement-point registry, resolve bus and substation names, "
-        "review voltage, load zone, hubs and resource nodes, then connect selected buses "
-        "to uploaded LMP history or the available ERCOT DAM retrieval path."
-    )
+    from signal_grid import render_signal_g
+    from signal_site_ui import get_active_site as _g_active_site
     try:
-        from ercot_nodal_module import render_ercot_nodal_workspace
-        with st.container(key="ercot_nodal_workspace"):
-            render_ercot_nodal_workspace()
-    except Exception as _ercot_nodal_error:
-        st.error(f"ERCOT nodal workspace could not be loaded: {_ercot_nodal_error}")
+        render_signal_g(_g_active_site(), get_due_diligence())
+    except Exception as _g_exc:
+        st.error(f"Grid & nodal analysis could not run: {_g_exc}")
+
+    st.markdown('<div class="section-title">More grid tools</div>', unsafe_allow_html=True)
+    _g_tool = st.radio(
+        "More grid tools",
+        ["Hide", "National substation & line maps", "ERCOT bus & substation registry", "Upload an LMP file", "Upload curtailment data"],
+        horizontal=True, label_visibility="collapsed", key="signal_g_more_tool",
+    )
+    if _g_tool == "National substation & line maps":
+        # Render grid geometry supplied in the repository or uploaded in the sidebar.
+        if transmission_groups or not grid_points.empty:
+            grid_fig = go.Figure()
+            grid_traces, _grid_color_map = transmission_line_traces(transmission_groups)
+            for _trace in grid_traces:
+                grid_fig.add_trace(_trace)
+
+            if not grid_points.empty:
+                _valid_grid_points = grid_points.copy()
+                _valid_grid_points["latitude"] = pd.to_numeric(_valid_grid_points["latitude"], errors="coerce")
+                _valid_grid_points["longitude"] = pd.to_numeric(_valid_grid_points["longitude"], errors="coerce")
+                _valid_grid_points = _valid_grid_points.dropna(subset=["latitude", "longitude"])
+                if not _valid_grid_points.empty:
+                    grid_fig.add_trace(
+                        MAP_TRACE_CLASS(
+                            lon=_valid_grid_points["longitude"],
+                            lat=_valid_grid_points["latitude"],
+                            mode="markers",
+                            marker=dict(size=8, color=RED, opacity=0.9),
+                            text=_valid_grid_points["name"].astype(str),
+                            name="Grid points / substations",
+                            hovertemplate="<b>%{text}</b><br>Grid point<extra></extra>",
+                        )
+                    )
+
+            _grid_lats = []
+            _grid_lons = []
+            for _segments in transmission_groups.values():
+                for _lons, _lats in _segments:
+                    _grid_lons.extend(_lons)
+                    _grid_lats.extend(_lats)
+            if not grid_points.empty:
+                _grid_lats.extend(pd.to_numeric(grid_points["latitude"], errors="coerce").dropna().tolist())
+                _grid_lons.extend(pd.to_numeric(grid_points["longitude"], errors="coerce").dropna().tolist())
+            _grid_center, _grid_zoom = fit_map_view(_grid_lats, _grid_lons, height=560, zoom_padding=0.6)
+            grid_fig.update_layout(
+                **{MAP_LAYOUT_KEY: dict(style="open-street-map", center=_grid_center, zoom=_grid_zoom)},
+                height=560,
+                margin=dict(t=15, b=10, l=10, r=10),
+                paper_bgcolor=BG,
+                plot_bgcolor=BG,
+                font=dict(family=FONT, size=12, color=BLACK),
+                legend=dict(bgcolor="rgba(251,249,247,0.92)", title="Voltage / layer"),
+            )
+            st.plotly_chart(grid_fig, use_container_width=True, key="signal_transmission_grid_map")
+            st.caption(
+                f"Loaded {transmission_segment_count:,} line segment(s) and {len(grid_points):,} point record(s) "
+                f"from: {', '.join(transmission_source_names) if transmission_source_names else 'uploaded/repository grid files'}. "
+                "Displayed geometries and voltage labels reflect the supplied dataset; they do not establish available transfer capacity."
+            )
+        else:
+            st.caption("No local transmission geometry is loaded. You can add CSV, GeoJSON, KML or KMZ files using the sidebar; the standalone transmission line map below remains available.")
+
+        st.markdown("### U.S. substation map")
+        # Standalone map component: no MapScaping article, banner, sidebar, or page content.
+        # The live HIFLD-derived ArcGIS feature layer is rendered directly in Leaflet.
+        st.components.v1.html(
+            r"""
+            <!doctype html>
+            <html lang="en">
+            <head>
+              <meta charset="utf-8">
+              <meta name="viewport" content="width=device-width, initial-scale=1">
+              <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+              <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
+              <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
+              <style>
+                html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; font-family:Arial,sans-serif; }
+                #map { width:100%; height:650px; background:#e9eff2; border:1px solid #d6dce2; border-radius:10px; }
+                .leaflet-container { font:12px Arial,sans-serif; }
+                .map-toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 12px; background:rgba(255,255,255,.97); border:1px solid #d8dee6; border-radius:9px; box-shadow:0 2px 12px rgba(16,30,54,.16); max-width:min(680px, calc(100vw - 72px)); }
+                .map-toolbar .map-title { font-size:13px; font-weight:700; letter-spacing:.04em; color:#17263f; margin-right:4px; white-space:nowrap; }
+                .map-toolbar input, .map-toolbar select { height:34px; border:1px solid #cbd3dd; border-radius:6px; padding:0 9px; color:#18263d; background:#fff; font-size:12px; min-width:120px; }
+                .map-toolbar input { width:235px; min-width:150px; }
+                .map-toolbar button { height:34px; border:0; border-radius:6px; padding:0 12px; background:#c8102e; color:#fff; font-weight:700; cursor:pointer; }
+                .map-toolbar button.secondary { background:#263c60; }
+                .map-toolbar button:hover { filter:brightness(.94); }
+                .map-legend { background:rgba(255,255,255,.96); padding:10px 12px; border:1px solid #d8dee6; border-radius:8px; color:#263448; box-shadow:0 2px 10px rgba(16,30,54,.12); line-height:1.65; }
+                .map-legend .legend-title { font-weight:700; font-size:11px; letter-spacing:.04em; margin-bottom:4px; }
+                .legend-dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:7px; border:1px solid rgba(0,0,0,.2); }
+                .map-status { color:#43536a; font-size:11px; padding:4px 7px; background:rgba(255,255,255,.9); border-radius:5px; }
+                .leaflet-popup-content { line-height:1.55; min-width:190px; }
+                .popup-title { font-weight:700; color:#17263f; font-size:13px; margin-bottom:5px; }
+                .popup-grid { display:grid; grid-template-columns:100px 1fr; gap:3px 8px; }
+                .popup-key { color:#66758a; }
+                .popup-val { color:#1f2c40; font-weight:600; overflow-wrap:anywhere; }
+                @media (max-width:700px) {
+                  #map { height:590px; }
+                  .map-toolbar { max-width:calc(100vw - 58px); }
+                  .map-toolbar .map-title { width:100%; }
+                  .map-toolbar input { width:100%; flex:1 1 100%; }
+                  .map-toolbar select { flex:1 1 140px; }
+                }
+              </style>
+            </head>
+            <body>
+              <div id="map"></div>
+              <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+              <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
+              <script src="https://unpkg.com/esri-leaflet@3.0.19/dist/esri-leaflet.js"></script>
+              <script src="https://unpkg.com/esri-leaflet-cluster@3.0.1/dist/esri-leaflet-cluster.js"></script>
+              <script>
+                (function () {
+                  const layerUrl = 'https://services.arcgis.com/HQ0xoN0EzDPBOEci/ArcGIS/rest/services/Substations/FeatureServer/0';
+                  const map = L.map('map', { zoomControl:true, preferCanvas:true }).setView([33.3787, -98.2178], 9);
+                  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                    maxZoom:19,
+                    attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors | Substation data: HIFLD-derived ArcGIS feature layer'
+                  }).addTo(map);
+                  L.control.scale({ imperial:true, metric:true, position:'bottomleft' }).addTo(map);
+
+                  const toolbar = L.control({ position:'topright' });
+                  toolbar.onAdd = function () {
+                    const div = L.DomUtil.create('div', 'map-toolbar');
+                    div.innerHTML = `
+                      <span class="map-title">SUBSTATION EXPLORER</span>
+                      <input id="placeSearch" type="search" placeholder="Search address, city, ZIP or place" aria-label="Search location">
+                      <button id="searchButton" type="button">Search</button>
+                      <select id="voltageFilter" aria-label="Filter by voltage">
+                        <option value="1=1">All voltage classes</option>
+                        <option value="MAX_VOLT >= 345">345 kV and above</option>
+                        <option value="MAX_VOLT >= 100 AND MAX_VOLT < 345">100 to 344 kV</option>
+                        <option value="MAX_VOLT < 100">Below 100 kV</option>
+                        <option value="MAX_VOLT IS NULL">Voltage not recorded</option>
+                      </select>
+                      <button id="locateButton" type="button" class="secondary">My location</button>
+                      <span id="mapStatus" class="map-status">Loading substation layer…</span>
+                    `;
+                    L.DomEvent.disableClickPropagation(div);
+                    L.DomEvent.disableScrollPropagation(div);
+                    return div;
+                  };
+                  toolbar.addTo(map);
+
+                  const legend = L.control({ position:'bottomright' });
+                  legend.onAdd = function () {
+                    const div = L.DomUtil.create('div', 'map-legend');
+                    div.innerHTML = `
+                      <div class="legend-title">MAXIMUM OPERATING VOLTAGE</div>
+                      <div><span class="legend-dot" style="background:#c8102e"></span>345 kV and above</div>
+                      <div><span class="legend-dot" style="background:#f28c28"></span>100 to 344 kV</div>
+                      <div><span class="legend-dot" style="background:#2876d2"></span>Below 100 kV</div>
+                      <div><span class="legend-dot" style="background:#9aa3af"></span>Voltage not recorded</div>
+                    `;
+                    return div;
+                  };
+                  legend.addTo(map);
+
+                  const fields = ['FID','NAME','CITY','STATE','ZIP','TYPE','STATUS','COUNTY','LINES','MAX_VOLT','MIN_VOLT','MAX_INFER','MIN_INFER'];
+                  function voltageColor(props) {
+                    if (props.MAX_VOLT === null || props.MAX_VOLT === undefined || props.MAX_VOLT === '') return '#9aa3af';
+                    const v = Number(props.MAX_VOLT);
+                    if (!Number.isFinite(v)) return '#9aa3af';
+                    if (v >= 345) return '#c8102e';
+                    if (v >= 100) return '#f28c28';
+                    return '#2876d2';
+                  }
+                  function safe(value) {
+                    return String(value === null || value === undefined || value === '' ? 'Not recorded' : value)
+                      .replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+                  }
+                  function popup(feature) {
+                    const p = feature.properties || {};
+                    const name = p.NAME || 'Unnamed substation';
+                    const rows = [
+                      ['City / State', [p.CITY, p.STATE].filter(Boolean).join(', ') || 'Not recorded'],
+                      ['County', p.COUNTY],
+                      ['ZIP', p.ZIP],
+                      ['Max voltage', p.MAX_VOLT === null || p.MAX_VOLT === undefined ? 'Not recorded' : `${p.MAX_VOLT} kV`],
+                      ['Min voltage', p.MIN_VOLT === null || p.MIN_VOLT === undefined ? 'Not recorded' : `${p.MIN_VOLT} kV`],
+                      ['Connected lines', p.LINES],
+                      ['Status', p.STATUS],
+                      ['Facility type', p.TYPE]
+                    ];
+                    return `<div class="popup-title">${safe(name)}</div><div class="popup-grid">${rows.map(r => `<span class="popup-key">${safe(r[0])}</span><span class="popup-val">${safe(r[1])}</span>`).join('')}</div>`;
+                  }
+
+                  const substationLayer = L.esri.Cluster.featureLayer({
+                    url: layerUrl,
+                    where: "TYPE = 'SUBSTATION'",
+                    fields: fields,
+                    pointToLayer: function (feature, latlng) {
+                      return L.circleMarker(latlng, {
+                        radius:5,
+                        color:'#ffffff',
+                        weight:1.1,
+                        fillColor:voltageColor(feature.properties || {}),
+                        fillOpacity:0.9
+                      });
+                    },
+                    onEachFeature: function (feature, layer) {
+                      layer.bindPopup(popup(feature));
+                    },
+                    spiderfyOnMaxZoom:true,
+                    showCoverageOnHover:false,
+                    removeOutsideVisibleBounds:true,
+                    maxClusterRadius:45,
+                    chunkedLoading:true
+                  });
+                  substationLayer.on('loading', function () {
+                    const el = document.getElementById('mapStatus');
+                    if (el) el.textContent = 'Loading substations in this view…';
+                  });
+                  substationLayer.on('load', function () {
+                    const el = document.getElementById('mapStatus');
+                    if (el) {
+                      let n = 0;
+                      substationLayer.eachFeature(function () { n += 1; });
+                      el.textContent = `${n.toLocaleString()} features loaded in view`;
+                    }
+                  });
+                  substationLayer.on('requesterror', function () {
+                    const el = document.getElementById('mapStatus');
+                    if (el) el.textContent = 'Substation service could not be reached';
+                  });
+                  substationLayer.addTo(map);
+
+                  function searchLocation() {
+                    const input = document.getElementById('placeSearch');
+                    const query = input.value.trim();
+                    const status = document.getElementById('mapStatus');
+                    if (!query) { status.textContent = 'Enter an address, city or ZIP'; return; }
+                    status.textContent = 'Searching location…';
+                    const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=us&q=' + encodeURIComponent(query);
+                    fetch(url, { headers: { 'Accept':'application/json' } })
+                      .then(response => { if (!response.ok) throw new Error('Search service unavailable'); return response.json(); })
+                      .then(results => {
+                        if (!results.length) { status.textContent = 'No matching U.S. location found'; return; }
+                        const item = results[0];
+                        map.setView([Number(item.lat), Number(item.lon)], 12);
+                        status.textContent = 'Centered on ' + (item.name || query);
+                      })
+                      .catch(() => { status.textContent = 'Location search unavailable; try a city or ZIP'; });
+                  }
+                  document.getElementById('searchButton').addEventListener('click', searchLocation);
+                  document.getElementById('placeSearch').addEventListener('keydown', function (event) {
+                    if (event.key === 'Enter') searchLocation();
+                  });
+                  document.getElementById('voltageFilter').addEventListener('change', function (event) {
+                    substationLayer.setWhere("TYPE = 'SUBSTATION' AND (" + event.target.value + ")");
+                  });
+                  document.getElementById('locateButton').addEventListener('click', function () {
+                    const status = document.getElementById('mapStatus');
+                    if (!navigator.geolocation) { status.textContent = 'Location is not supported in this browser'; return; }
+                    status.textContent = 'Finding your location…';
+                    navigator.geolocation.getCurrentPosition(
+                      pos => { map.setView([pos.coords.latitude, pos.coords.longitude], 12); status.textContent = 'Centered on your location'; },
+                      () => { status.textContent = 'Location permission was not available'; },
+                      { enableHighAccuracy:false, timeout:10000, maximumAge:60000 }
+                    );
+                  });
+                  setTimeout(() => map.invalidateSize(), 250);
+                  window.addEventListener('resize', () => map.invalidateSize());
+                })();
+              </script>
+            </body>
+            </html>
+            """,
+            height=665,
+            scrolling=False,
+        )
         st.caption(
-            "Check that ercot_nodal_module.py is uploaded beside app.py and that the "
-            "existing requirements are installed. The rest of Sunstripe SELECT remains available."
+            "Standalone HIFLD-derived substation feature layer. The underlying ArcGIS layer primarily represents transmission substations at 69 kV and above; lower-voltage coverage may be incomplete. "
+            "Facility locations and attributes are for screening only and do not indicate available interconnection capacity."
         )
 
-    st.markdown('<div class="section-title">Historical nodal price intelligence</div>', unsafe_allow_html=True)
-    st.caption(
-        "Upload actual day-ahead or real-time LMP data from an ISO/RTO or another authorized source. "
-        "This workspace does not invent prices or claim a live market connection."
-    )
-    lmp_upload = st.file_uploader(
-        "Upload nodal / LMP history (CSV or Excel)",
-        type=["csv", "xlsx", "xls"],
-        key="signal_lmp_history_upload",
-        help="Include a timestamp/interval column and a numeric LMP or price column. A node column is optional.",
-    )
-    if lmp_upload is not None:
+        st.markdown("### U.S. transmission line map")
+        # Standalone transmission map in the same Leaflet style as the substation map.
+        # The MapScaping article describes its interactive map as using the HIFLD
+        # electric power transmission dataset; this component renders the public
+        # ArcGIS line feature layer directly, without embedding the MapScaping page.
+        st.components.v1.html(
+            r"""
+            <!doctype html>
+            <html lang="en">
+            <head>
+              <meta charset="utf-8">
+              <meta name="viewport" content="width=device-width, initial-scale=1">
+              <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+              <style>
+                html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; font-family:Arial,sans-serif; }
+                #map { width:100%; height:650px; background:#e9eff2; border:1px solid #d6dce2; border-radius:10px; }
+                .leaflet-container { font:12px Arial,sans-serif; }
+                .map-toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 12px; background:rgba(255,255,255,.97); border:1px solid #d8dee6; border-radius:9px; box-shadow:0 2px 12px rgba(16,30,54,.16); max-width:min(760px, calc(100vw - 72px)); }
+                .map-toolbar .map-title { font-size:13px; font-weight:700; letter-spacing:.04em; color:#17263f; margin-right:4px; white-space:nowrap; }
+                .map-toolbar input, .map-toolbar select { height:34px; border:1px solid #cbd3dd; border-radius:6px; padding:0 9px; color:#18263d; background:#fff; font-size:12px; min-width:120px; }
+                .map-toolbar input { width:220px; min-width:150px; }
+                .map-toolbar button { height:34px; border:0; border-radius:6px; padding:0 12px; background:#c8102e; color:#fff; font-weight:700; cursor:pointer; }
+                .map-toolbar button.secondary { background:#263c60; }
+                .map-toolbar button:hover { filter:brightness(.94); }
+                .map-legend { background:rgba(255,255,255,.96); padding:10px 12px; border:1px solid #d8dee6; border-radius:8px; color:#263448; box-shadow:0 2px 10px rgba(16,30,54,.12); line-height:1.65; }
+                .map-legend .legend-title { font-weight:700; font-size:11px; letter-spacing:.04em; margin-bottom:4px; }
+                .legend-line { display:inline-block; width:19px; height:0; border-top:4px solid; margin-right:7px; vertical-align:middle; }
+                .map-status { color:#43536a; font-size:11px; padding:4px 7px; background:rgba(255,255,255,.9); border-radius:5px; }
+                .leaflet-popup-content { line-height:1.55; min-width:210px; }
+                .popup-title { font-weight:700; color:#17263f; font-size:13px; margin-bottom:5px; }
+                .popup-grid { display:grid; grid-template-columns:112px 1fr; gap:3px 8px; }
+                .popup-key { color:#66758a; }
+                .popup-val { color:#1f2c40; font-weight:600; overflow-wrap:anywhere; }
+                @media (max-width:700px) {
+                  #map { height:590px; }
+                  .map-toolbar { max-width:calc(100vw - 58px); }
+                  .map-toolbar .map-title { width:100%; }
+                  .map-toolbar input { width:100%; flex:1 1 100%; }
+                  .map-toolbar select { flex:1 1 170px; }
+                }
+              </style>
+            </head>
+            <body>
+              <div id="map"></div>
+              <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+              <script src="https://unpkg.com/esri-leaflet@3.0.19/dist/esri-leaflet.js"></script>
+              <script>
+                (function () {
+                  const layerUrl = 'https://services2.arcgis.com/FiaPA4ga0iQKduv3/arcgis/rest/services/US_Electric_Power_Transmission_Lines/FeatureServer/0';
+                  const map = L.map('map', { zoomControl:true, preferCanvas:true }).setView([39.0, -98.0], 4);
+
+                  const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                    maxZoom:19,
+                    attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors | Transmission data: HIFLD-derived ArcGIS feature layer'
+                  });
+                  // Use OpenStreetMap as the default basemap. CARTO raster tiles now
+                  // require an API key, so this standalone map intentionally does not
+                  // request CARTO tiles or display a CARTO basemap option.
+                  const satellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+                    maxZoom:19,
+                    attribution:'Tiles &copy; Esri'
+                  });
+                  const topo = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
+                    maxZoom:19,
+                    attribution:'Tiles &copy; Esri'
+                  });
+                  osm.addTo(map);
+                  L.control.layers({ 'OpenStreetMap':osm, 'Satellite':satellite, 'Topographic':topo }, null, {collapsed:true, position:'topleft'}).addTo(map);
+                  L.control.scale({ imperial:true, metric:true, position:'bottomleft' }).addTo(map);
+
+                  const toolbar = L.control({ position:'topright' });
+                  toolbar.onAdd = function () {
+                    const div = L.DomUtil.create('div', 'map-toolbar');
+                    div.innerHTML = `
+                      <span class="map-title">TRANSMISSION LINE EXPLORER</span>
+                      <input id="placeSearch" type="search" placeholder="Search address, city, ZIP or place" aria-label="Search location">
+                      <button id="searchButton" type="button">Search</button>
+                      <select id="voltageFilter" aria-label="Filter by voltage class">
+                        <option value="1=1">All voltage classes</option>
+                        <option value="VOLTAGE > 100">High voltage (&gt;100 kV)</option>
+                        <option value="VOLTAGE >= 35 AND VOLTAGE <= 100">Sub-transmission (35–100 kV)</option>
+                        <option value="VOLTAGE < 35">Distribution (&lt;35 kV)</option>
+                        <option value="VOLTAGE IS NULL">Unknown / other</option>
+                      </select>
+                      <button id="locateButton" type="button" class="secondary">My location</button>
+                      <span id="mapStatus" class="map-status">Loading transmission lines…</span>
+                    `;
+                    L.DomEvent.disableClickPropagation(div);
+                    L.DomEvent.disableScrollPropagation(div);
+                    return div;
+                  };
+                  toolbar.addTo(map);
+
+                  const legend = L.control({ position:'bottomright' });
+                  legend.onAdd = function () {
+                    const div = L.DomUtil.create('div', 'map-legend');
+                    div.innerHTML = `
+                      <div class="legend-title">VOLTAGE CLASS</div>
+                      <div><span class="legend-line" style="border-color:#c8102e"></span>High voltage (&gt;100 kV)</div>
+                      <div><span class="legend-line" style="border-color:#f28c28"></span>Sub-transmission (35–100 kV)</div>
+                      <div><span class="legend-line" style="border-color:#24a36b"></span>Distribution (&lt;35 kV)</div>
+                      <div><span class="legend-line" style="border-color:#9aa3af"></span>Unknown / other</div>
+                    `;
+                    return div;
+                  };
+                  legend.addTo(map);
+
+                  const fields = ['OBJECTID_1','ID','TYPE','STATUS','SOURCE','SOURCEDATE','VAL_METHOD','VAL_DATE','OWNER','VOLTAGE','VOLT_CLASS','INFERRED','SUB_1','SUB_2'];
+                  function voltageColor(props) {
+                    const value = props.VOLTAGE;
+                    if (value === null || value === undefined || value === '') return '#9aa3af';
+                    const v = Number(value);
+                    if (!Number.isFinite(v)) return '#9aa3af';
+                    if (v > 100) return '#c8102e';
+                    if (v >= 35) return '#f28c28';
+                    return '#24a36b';
+                  }
+                  function safe(value) {
+                    return String(value === null || value === undefined || value === '' ? 'Not recorded' : value)
+                      .replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+                  }
+                  function popup(feature) {
+                    const p = feature.properties || {};
+                    const name = p.ID ? `Transmission line ${p.ID}` : 'Transmission line';
+                    const rows = [
+                      ['Voltage', p.VOLTAGE === null || p.VOLTAGE === undefined ? 'Not recorded' : `${p.VOLTAGE} kV`],
+                      ['Voltage class', p.VOLT_CLASS],
+                      ['From substation', p.SUB_1],
+                      ['To substation', p.SUB_2],
+                      ['Owner / operator', p.OWNER],
+                      ['Line type', p.TYPE],
+                      ['Operational status', p.STATUS],
+                      ['Data source', p.SOURCE],
+                      ['Validation method', p.VAL_METHOD],
+                      ['Validation date', p.VAL_DATE],
+                      ['Source date', p.SOURCEDATE],
+                      ['Inferred attribute', p.INFERRED]
+                    ];
+                    return `<div class="popup-title">${safe(name)}</div><div class="popup-grid">${rows.map(r => `<span class="popup-key">${safe(r[0])}</span><span class="popup-val">${safe(r[1])}</span>`).join('')}</div>`;
+                  }
+
+                  const lineLayer = L.esri.featureLayer({
+                    url: layerUrl,
+                    where: '1=1',
+                    fields: fields,
+                    simplifyFactor: 0.5,
+                    precision: 5,
+                    style: function (feature) {
+                      const color = voltageColor(feature.properties || {});
+                      return { color:color, weight:1.5, opacity:0.86, lineCap:'round', lineJoin:'round' };
+                    },
+                    onEachFeature: function (feature, layer) {
+                      layer.bindPopup(popup(feature), { maxWidth:340 });
+                    }
+                  });
+                  lineLayer.on('loading', function () {
+                    const el = document.getElementById('mapStatus');
+                    if (el) el.textContent = 'Loading transmission lines in this view…';
+                  });
+                  lineLayer.on('load', function () {
+                    const el = document.getElementById('mapStatus');
+                    if (el) {
+                      let n = 0;
+                      lineLayer.eachFeature(function () { n += 1; });
+                      el.textContent = `${n.toLocaleString()} line features loaded in view`;
+                    }
+                  });
+                  lineLayer.on('requesterror', function () {
+                    const el = document.getElementById('mapStatus');
+                    if (el) el.textContent = 'Transmission line service could not be reached';
+                  });
+                  lineLayer.addTo(map);
+
+                  function searchLocation() {
+                    const input = document.getElementById('placeSearch');
+                    const query = input.value.trim();
+                    const status = document.getElementById('mapStatus');
+                    if (!query) { status.textContent = 'Enter an address, city or ZIP'; return; }
+                    status.textContent = 'Searching location…';
+                    const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=us&q=' + encodeURIComponent(query);
+                    fetch(url, { headers: { 'Accept':'application/json' } })
+                      .then(response => { if (!response.ok) throw new Error('Search service unavailable'); return response.json(); })
+                      .then(results => {
+                        if (!results.length) { status.textContent = 'No matching U.S. location found'; return; }
+                        const item = results[0];
+                        map.setView([Number(item.lat), Number(item.lon)], 10);
+                        status.textContent = 'Centered on ' + (item.name || query);
+                      })
+                      .catch(() => { status.textContent = 'Location search unavailable; try a city or ZIP'; });
+                  }
+                  document.getElementById('searchButton').addEventListener('click', searchLocation);
+                  document.getElementById('placeSearch').addEventListener('keydown', function (event) {
+                    if (event.key === 'Enter') searchLocation();
+                  });
+                  document.getElementById('voltageFilter').addEventListener('change', function (event) {
+                    const status = document.getElementById('mapStatus');
+                    status.textContent = 'Applying voltage filter…';
+                    lineLayer.setWhere(event.target.value);
+                  });
+                  document.getElementById('locateButton').addEventListener('click', function () {
+                    const status = document.getElementById('mapStatus');
+                    if (!navigator.geolocation) { status.textContent = 'Location is not supported in this browser'; return; }
+                    status.textContent = 'Finding your location…';
+                    navigator.geolocation.getCurrentPosition(
+                      pos => { map.setView([pos.coords.latitude, pos.coords.longitude], 10); status.textContent = 'Centered on your location'; },
+                      () => { status.textContent = 'Location permission was not available'; },
+                      { enableHighAccuracy:false, timeout:10000, maximumAge:60000 }
+                    );
+                  });
+                  setTimeout(() => map.invalidateSize(), 250);
+                  window.addEventListener('resize', () => map.invalidateSize());
+                })();
+              </script>
+            </body>
+            </html>
+            """,
+            height=665,
+            scrolling=False,
+        )
+        st.caption(
+            "Standalone transmission-line map using the HIFLD-derived ArcGIS feature layer referenced by MapScaping. "
+            "It displays reported line geometry and attributes; voltage labels and source records may be incomplete or outdated. "
+            "This is a screening reference and does not establish available transfer capacity or interconnection rights."
+        )
+
+    if _g_tool == "ERCOT bus & substation registry":
+        # ERCOT nodal workspace is an isolated companion module. It is rendered only
+        # inside SIGNAL G, so the other SIGNAL sections and existing G features remain
+        # unchanged. Keep the module file beside app.py in the GitHub repository.
+        st.markdown('<div class="section-title">ERCOT Bus, Substation & Nodal Intelligence</div>', unsafe_allow_html=True)
+        st.caption(
+            "Search the ERCOT settlement-point registry, resolve bus and substation names, "
+            "review voltage, load zone, hubs and resource nodes, then connect selected buses "
+            "to uploaded LMP history or the available ERCOT DAM retrieval path."
+        )
         try:
-            lmp_data = _read_signal_table(lmp_upload)
-            if lmp_data.empty:
-                st.warning("The uploaded market-price file is empty.")
-            else:
-                _lmp_date_candidates = [c for c in lmp_data.columns if any(k in column_key(c) for k in ["datetime", "timestamp", "intervalending", "settlementdate", "date", "time"])]
-                _lmp_price_candidates = [c for c in lmp_data.columns if any(k in column_key(c) for k in ["lmp", "price", "smp", "settlementpointprice"])]
-                _lmp_date_default = _lmp_date_candidates[0] if _lmp_date_candidates else lmp_data.columns[0]
-                _lmp_date_col = st.selectbox("Timestamp / date column", list(lmp_data.columns), index=list(lmp_data.columns).index(_lmp_date_default), key="signal_lmp_date_col")
-                _lmp_price_default = _lmp_price_candidates[0] if _lmp_price_candidates else (lmp_data.columns[1] if len(lmp_data.columns) > 1 else lmp_data.columns[0])
-                _lmp_price_col = st.selectbox("LMP / price column", list(lmp_data.columns), index=list(lmp_data.columns).index(_lmp_price_default), key="signal_lmp_price_col")
-                _lmp_node_candidates = [c for c in lmp_data.columns if any(k in column_key(c) for k in ["settlementpoint", "pricingnode", "pnode", "node", "location", "hub", "bus"])]
-                _lmp_work = lmp_data.copy()
-                _lmp_work["_timestamp"] = pd.to_datetime(_lmp_work[_lmp_date_col], errors="coerce", utc=True)
-                _lmp_work["_price"] = pd.to_numeric(_lmp_work[_lmp_price_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
-                _lmp_work = _lmp_work.dropna(subset=["_timestamp", "_price"]).sort_values("_timestamp")
-                if _lmp_work.empty:
-                    st.warning("No valid timestamp and numeric price records were found. Check your selected columns and file format.")
+            from ercot_nodal_module import render_ercot_nodal_workspace
+            with st.container(key="ercot_nodal_workspace"):
+                render_ercot_nodal_workspace()
+        except Exception as _ercot_nodal_error:
+            st.error(f"ERCOT nodal workspace could not be loaded: {_ercot_nodal_error}")
+            st.caption(
+                "Check that ercot_nodal_module.py is uploaded beside app.py and that the "
+                "existing requirements are installed. The rest of Sunstripe SELECT remains available."
+            )
+
+    if _g_tool == "Upload an LMP file":
+        st.markdown('<div class="section-title">Historical nodal price intelligence</div>', unsafe_allow_html=True)
+        st.caption(
+            "Upload actual day-ahead or real-time LMP data from an ISO/RTO or another authorized source. "
+            "This workspace does not invent prices or claim a live market connection."
+        )
+        lmp_upload = st.file_uploader(
+            "Upload nodal / LMP history (CSV or Excel)",
+            type=["csv", "xlsx", "xls"],
+            key="signal_lmp_history_upload",
+            help="Include a timestamp/interval column and a numeric LMP or price column. A node column is optional.",
+        )
+        if lmp_upload is not None:
+            try:
+                lmp_data = _read_signal_table(lmp_upload)
+                if lmp_data.empty:
+                    st.warning("The uploaded market-price file is empty.")
                 else:
-                    if _lmp_node_candidates:
-                        _lmp_node_col = st.selectbox("Node / location filter (optional)", ["All nodes"] + _lmp_node_candidates, key="signal_lmp_node_col")
-                        if _lmp_node_col != "All nodes":
-                            _lmp_node_values = sorted(_lmp_work[_lmp_node_col].dropna().astype(str).unique().tolist())
-                            if _lmp_node_values:
-                                _selected_lmp_node = st.selectbox("Select node", _lmp_node_values[:2000], key="signal_lmp_node_value")
-                                _lmp_work = _lmp_work[_lmp_work[_lmp_node_col].astype(str) == _selected_lmp_node]
-                    if not _lmp_work.empty:
-                        _lm1, _lm2, _lm3, _lm4, _lm5, _lm6 = st.columns(6)
-                        _lm1.metric("Price intervals", f"{len(_lmp_work):,}")
-                        _lm2.metric("Average LMP", f"${_lmp_work['_price'].mean():,.2f}/MWh")
-                        _lm3.metric("Maximum LMP", f"${_lmp_work['_price'].max():,.2f}/MWh")
-                        _lm4.metric("Minimum LMP", f"${_lmp_work['_price'].min():,.2f}/MWh")
-                        _lm5.metric("Negative-price intervals", f"{(_lmp_work['_price'] < 0).sum():,}")
-                        _lm6.metric("Price volatility (σ)", f"${_lmp_work['_price'].std():,.2f}/MWh" if len(_lmp_work) > 1 else "Not enough data")
-                        _lmp_fig = px.line(_lmp_work, x="_timestamp", y="_price", title="Uploaded historical LMP", labels={"_timestamp": "Timestamp (UTC)", "_price": "LMP ($/MWh)"})
-                        _lmp_fig = style_chart(_lmp_fig)
-                        st.plotly_chart(_lmp_fig, use_container_width=True, key="signal_lmp_uploaded_chart")
-                        st.caption("Statistics describe only the uploaded records and selected node. They are historical observations, not a forecast or a BESS revenue guarantee.")
-                        st.download_button("Download cleaned LMP records", data=_lmp_work[['_timestamp', '_price']].rename(columns={'_timestamp': 'timestamp_utc', '_price': 'lmp_usd_per_mwh'}).to_csv(index=False).encode('utf-8'), file_name="sunstripe_cleaned_lmp.csv", mime="text/csv", key="signal_lmp_download")
-
-                        _component_cols = [c for c in lmp_data.columns if c not in {_lmp_date_col, _lmp_price_col} and any(k in column_key(c) for k in ["congestion", "losscomponent", "congestioncomponent", "mcc", "mcl"])]
-                        if _component_cols:
-                            _component_data = _lmp_work[["_timestamp"] + _component_cols].copy()
-                            for _component_col in _component_cols:
-                                _component_data[_component_col] = pd.to_numeric(_component_data[_component_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
-                            _component_long = _component_data.melt(id_vars=["_timestamp"], value_vars=_component_cols, var_name="Component", value_name="$/MWh").dropna(subset=["$/MWh"])
-                            if not _component_long.empty:
-                                st.markdown("### Congestion and loss components")
-                                _component_fig = px.line(_component_long, x="_timestamp", y="$/MWh", color="Component", title="Uploaded congestion / loss components")
-                                _component_fig = style_chart(_component_fig)
-                                st.plotly_chart(_component_fig, use_container_width=True, key="signal_lmp_components_chart")
-                        else:
-                            st.caption("Separate congestion/loss analysis will appear when the uploaded source includes component columns such as congestion or loss components / MCC / MCL.")
-
-                        st.markdown("### BESS arbitrage spread benchmark")
-                        st.caption("A simple daily price-spread screen using the uploaded prices. It is not optimized dispatch and excludes degradation, fees, charging constraints, outages, ancillary services and network limits.")
-                        _bess_c1, _bess_c2, _bess_c3 = st.columns(3)
-                        _bess_power_mw = _bess_c1.number_input("BESS power (MW)", min_value=1.0, max_value=2000.0, value=100.0, step=10.0, key="signal_bess_power_mw")
-                        _bess_duration_h = _bess_c2.selectbox("Storage duration", [2, 4], index=1, format_func=lambda value: f"{value}-hour", key="signal_bess_duration_hours")
-                        _bess_rte_pct = _bess_c3.slider("Round-trip efficiency (%)", min_value=60, max_value=100, value=88, step=1, key="signal_bess_rte_pct")
-                        _unique_times = _lmp_work["_timestamp"].drop_duplicates().sort_values()
-                        _interval_hours_series = _unique_times.diff().dt.total_seconds().div(3600)
-                        _valid_intervals = _interval_hours_series[(_interval_hours_series > 0) & (_interval_hours_series <= 2)]
-                        _interval_hours = float(_valid_intervals.median()) if not _valid_intervals.empty else 1.0
-                        _intervals_per_leg = max(1, int(np.ceil(float(_bess_duration_h) / _interval_hours)))
-                        _daily_spread_results = []
-                        for _day, _day_prices in _lmp_work.groupby(_lmp_work["_timestamp"].dt.date):
-                            _day_prices = _day_prices[["_timestamp", "_price"]].drop_duplicates(subset=["_timestamp"]).sort_values("_timestamp")
-                            if len(_day_prices) < 2 * _intervals_per_leg:
-                                continue
-                            _ordered_prices = _day_prices.sort_values("_price")
-                            _charge_prices = _ordered_prices.head(_intervals_per_leg)["_price"]
-                            _discharge_prices = _ordered_prices.tail(_intervals_per_leg)["_price"]
-                            _margin = float(_bess_power_mw * _interval_hours * ((_bess_rte_pct / 100.0) * _discharge_prices.sum() - _charge_prices.sum()))
-                            _daily_spread_results.append({"Date": pd.Timestamp(_day), "Gross spread margin ($)": _margin})
-                        if _daily_spread_results:
-                            _spread_df = pd.DataFrame(_daily_spread_results)
-                            _bs1, _bs2, _bs3 = st.columns(3)
-                            _bs1.metric("Days analyzed", f"{len(_spread_df):,}")
-                            _bs2.metric("Mean daily spread margin", f"${_spread_df['Gross spread margin ($)'].mean():,.0f}")
-                            _bs3.metric("Total observed-period spread margin", f"${_spread_df['Gross spread margin ($)'].sum():,.0f}")
-                            _spread_fig = px.bar(_spread_df, x="Date", y="Gross spread margin ($)", title=f"Daily spread margin benchmark · {int(_bess_duration_h)}h / {_bess_power_mw:g} MW")
-                            _spread_fig = style_chart(_spread_fig)
-                            st.plotly_chart(_spread_fig, use_container_width=True, key="signal_bess_spread_benchmark_chart")
-                            st.caption("The calculation selects the lowest and highest price intervals within each day, so it is an indicative spread screen rather than a feasible dispatch schedule or forecast revenue. Check the source's time interval and price units before using the output.")
-                        else:
-                            st.info("There are not enough distinct price intervals per day to evaluate the selected storage duration.")
-        except Exception as exc:
-            st.error(f"Could not read the uploaded LMP file: {exc}")
-
-    st.markdown('<div class="section-title">Renewable curtailment intelligence</div>', unsafe_allow_html=True)
-    st.caption("Upload historical wind/solar generation and curtailment records to quantify curtailed output and identify periods worth further BESS assessment. This does not infer curtailment when it is absent from the source.")
-    curtailment_upload = st.file_uploader(
-        "Upload curtailment / generation history (CSV or Excel)",
-        type=["csv", "xlsx", "xls"],
-        key="signal_curtailment_upload",
-        help="Include timestamp plus a curtailment MW or MWh column. Actual and potential generation columns are useful for context.",
-    )
-    if curtailment_upload is not None:
-        try:
-            curtailment_data = _read_signal_table(curtailment_upload)
-            if curtailment_data.empty:
-                st.warning("The uploaded curtailment file is empty.")
-            else:
-                _curt_date_candidates = [c for c in curtailment_data.columns if any(k in column_key(c) for k in ["datetime", "timestamp", "intervalending", "date", "time", "period"])]
-                _curt_date_default = _curt_date_candidates[0] if _curt_date_candidates else curtailment_data.columns[0]
-                _curt_date_col = st.selectbox("Curtailment timestamp / date column", list(curtailment_data.columns), index=list(curtailment_data.columns).index(_curt_date_default), key="signal_curtailment_date_col")
-                _curt_numeric_candidates = []
-                for _curt_col in curtailment_data.columns:
-                    if _curt_col == _curt_date_col:
-                        continue
-                    _curt_numeric_values = pd.to_numeric(curtailment_data[_curt_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
-                    if _curt_numeric_values.notna().any():
-                        _curt_numeric_candidates.append(_curt_col)
-                _curt_named_candidates = [c for c in _curt_numeric_candidates if any(k in column_key(c) for k in ["curtail", "spill", "constrainedenergy", "lostgeneration"])]
-                if not _curt_numeric_candidates:
-                    st.warning("No numeric curtailment or generation column was detected in the uploaded file.")
-                else:
-                    _curt_value_default = _curt_named_candidates[0] if _curt_named_candidates else _curt_numeric_candidates[0]
-                    _curt_value_col = st.selectbox("Curtailment value column", _curt_numeric_candidates, index=_curt_numeric_candidates.index(_curt_value_default), key="signal_curtailment_value_col")
-                    _curt_work = curtailment_data.copy()
-                    _curt_work["_timestamp"] = pd.to_datetime(_curt_work[_curt_date_col], errors="coerce", utc=True)
-                    _curt_work["_curtailed_value"] = pd.to_numeric(_curt_work[_curt_value_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
-                    _curt_work = _curt_work.dropna(subset=["_timestamp", "_curtailed_value"]).sort_values("_timestamp")
-                    if _curt_work.empty:
-                        st.warning("No valid dated curtailment values were found. Check the selected columns.")
+                    _lmp_date_candidates = [c for c in lmp_data.columns if any(k in column_key(c) for k in ["datetime", "timestamp", "intervalending", "settlementdate", "date", "time"])]
+                    _lmp_price_candidates = [c for c in lmp_data.columns if any(k in column_key(c) for k in ["lmp", "price", "smp", "settlementpointprice"])]
+                    _lmp_date_default = _lmp_date_candidates[0] if _lmp_date_candidates else lmp_data.columns[0]
+                    _lmp_date_col = st.selectbox("Timestamp / date column", list(lmp_data.columns), index=list(lmp_data.columns).index(_lmp_date_default), key="signal_lmp_date_col")
+                    _lmp_price_default = _lmp_price_candidates[0] if _lmp_price_candidates else (lmp_data.columns[1] if len(lmp_data.columns) > 1 else lmp_data.columns[0])
+                    _lmp_price_col = st.selectbox("LMP / price column", list(lmp_data.columns), index=list(lmp_data.columns).index(_lmp_price_default), key="signal_lmp_price_col")
+                    _lmp_node_candidates = [c for c in lmp_data.columns if any(k in column_key(c) for k in ["settlementpoint", "pricingnode", "pnode", "node", "location", "hub", "bus"])]
+                    _lmp_work = lmp_data.copy()
+                    _lmp_work["_timestamp"] = pd.to_datetime(_lmp_work[_lmp_date_col], errors="coerce", utc=True)
+                    _lmp_work["_price"] = pd.to_numeric(_lmp_work[_lmp_price_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
+                    _lmp_work = _lmp_work.dropna(subset=["_timestamp", "_price"]).sort_values("_timestamp")
+                    if _lmp_work.empty:
+                        st.warning("No valid timestamp and numeric price records were found. Check your selected columns and file format.")
                     else:
-                        _cu1, _cu2, _cu3 = st.columns(3)
-                        _cu1.metric("Valid records", f"{len(_curt_work):,}")
-                        _cu2.metric("Sum of reported values", f"{_curt_work['_curtailed_value'].sum():,.2f}")
-                        _cu3.metric("Intervals with positive values", f"{(_curt_work['_curtailed_value'] > 0).sum():,}")
-                        _curt_fig = px.line(_curt_work, x="_timestamp", y="_curtailed_value", title=f"Uploaded curtailment series · {_curt_value_col}", labels={"_timestamp": "Timestamp (UTC)", "_curtailed_value": str(_curt_value_col)})
-                        _curt_fig = style_chart(_curt_fig)
-                        st.plotly_chart(_curt_fig, use_container_width=True, key="signal_curtailment_history_chart")
-                        st.caption("The sum retains the unit of the selected source column. Confirm whether it represents MW, MWh or another measure and whether values are actual curtailment before using it for storage sizing.")
-                        st.download_button("Download cleaned curtailment records", data=_curt_work[["_timestamp", "_curtailed_value"]].rename(columns={"_timestamp": "timestamp_utc", "_curtailed_value": "curtailment_value"}).to_csv(index=False).encode("utf-8"), file_name="sunstripe_cleaned_curtailment.csv", mime="text/csv", key="signal_curtailment_download")
-        except Exception as exc:
-            st.error(f"Could not read the uploaded curtailment file: {exc}")
+                        if _lmp_node_candidates:
+                            _lmp_node_col = st.selectbox("Node / location filter (optional)", ["All nodes"] + _lmp_node_candidates, key="signal_lmp_node_col")
+                            if _lmp_node_col != "All nodes":
+                                _lmp_node_values = sorted(_lmp_work[_lmp_node_col].dropna().astype(str).unique().tolist())
+                                if _lmp_node_values:
+                                    _selected_lmp_node = st.selectbox("Select node", _lmp_node_values[:2000], key="signal_lmp_node_value")
+                                    _lmp_work = _lmp_work[_lmp_work[_lmp_node_col].astype(str) == _selected_lmp_node]
+                        if not _lmp_work.empty:
+                            _lm1, _lm2, _lm3, _lm4, _lm5, _lm6 = st.columns(6)
+                            _lm1.metric("Price intervals", f"{len(_lmp_work):,}")
+                            _lm2.metric("Average LMP", f"${_lmp_work['_price'].mean():,.2f}/MWh")
+                            _lm3.metric("Maximum LMP", f"${_lmp_work['_price'].max():,.2f}/MWh")
+                            _lm4.metric("Minimum LMP", f"${_lmp_work['_price'].min():,.2f}/MWh")
+                            _lm5.metric("Negative-price intervals", f"{(_lmp_work['_price'] < 0).sum():,}")
+                            _lm6.metric("Price volatility (σ)", f"${_lmp_work['_price'].std():,.2f}/MWh" if len(_lmp_work) > 1 else "Not enough data")
+                            _lmp_fig = px.line(_lmp_work, x="_timestamp", y="_price", title="Uploaded historical LMP", labels={"_timestamp": "Timestamp (UTC)", "_price": "LMP ($/MWh)"})
+                            _lmp_fig = style_chart(_lmp_fig)
+                            st.plotly_chart(_lmp_fig, use_container_width=True, key="signal_lmp_uploaded_chart")
+                            st.caption("Statistics describe only the uploaded records and selected node. They are historical observations, not a forecast or a BESS revenue guarantee.")
+                            st.download_button("Download cleaned LMP records", data=_lmp_work[['_timestamp', '_price']].rename(columns={'_timestamp': 'timestamp_utc', '_price': 'lmp_usd_per_mwh'}).to_csv(index=False).encode('utf-8'), file_name="sunstripe_cleaned_lmp.csv", mime="text/csv", key="signal_lmp_download")
+
+                            _component_cols = [c for c in lmp_data.columns if c not in {_lmp_date_col, _lmp_price_col} and any(k in column_key(c) for k in ["congestion", "losscomponent", "congestioncomponent", "mcc", "mcl"])]
+                            if _component_cols:
+                                _component_data = _lmp_work[["_timestamp"] + _component_cols].copy()
+                                for _component_col in _component_cols:
+                                    _component_data[_component_col] = pd.to_numeric(_component_data[_component_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
+                                _component_long = _component_data.melt(id_vars=["_timestamp"], value_vars=_component_cols, var_name="Component", value_name="$/MWh").dropna(subset=["$/MWh"])
+                                if not _component_long.empty:
+                                    st.markdown("### Congestion and loss components")
+                                    _component_fig = px.line(_component_long, x="_timestamp", y="$/MWh", color="Component", title="Uploaded congestion / loss components")
+                                    _component_fig = style_chart(_component_fig)
+                                    st.plotly_chart(_component_fig, use_container_width=True, key="signal_lmp_components_chart")
+                            else:
+                                st.caption("Separate congestion/loss analysis will appear when the uploaded source includes component columns such as congestion or loss components / MCC / MCL.")
+
+                            st.markdown("### BESS arbitrage spread benchmark")
+                            st.caption("A simple daily price-spread screen using the uploaded prices. It is not optimized dispatch and excludes degradation, fees, charging constraints, outages, ancillary services and network limits.")
+                            _bess_c1, _bess_c2, _bess_c3 = st.columns(3)
+                            _bess_power_mw = _bess_c1.number_input("BESS power (MW)", min_value=1.0, max_value=2000.0, value=100.0, step=10.0, key="signal_bess_power_mw")
+                            _bess_duration_h = _bess_c2.selectbox("Storage duration", [2, 4], index=1, format_func=lambda value: f"{value}-hour", key="signal_bess_duration_hours")
+                            _bess_rte_pct = _bess_c3.slider("Round-trip efficiency (%)", min_value=60, max_value=100, value=88, step=1, key="signal_bess_rte_pct")
+                            _unique_times = _lmp_work["_timestamp"].drop_duplicates().sort_values()
+                            _interval_hours_series = _unique_times.diff().dt.total_seconds().div(3600)
+                            _valid_intervals = _interval_hours_series[(_interval_hours_series > 0) & (_interval_hours_series <= 2)]
+                            _interval_hours = float(_valid_intervals.median()) if not _valid_intervals.empty else 1.0
+                            _intervals_per_leg = max(1, int(np.ceil(float(_bess_duration_h) / _interval_hours)))
+                            _daily_spread_results = []
+                            for _day, _day_prices in _lmp_work.groupby(_lmp_work["_timestamp"].dt.date):
+                                _day_prices = _day_prices[["_timestamp", "_price"]].drop_duplicates(subset=["_timestamp"]).sort_values("_timestamp")
+                                if len(_day_prices) < 2 * _intervals_per_leg:
+                                    continue
+                                _ordered_prices = _day_prices.sort_values("_price")
+                                _charge_prices = _ordered_prices.head(_intervals_per_leg)["_price"]
+                                _discharge_prices = _ordered_prices.tail(_intervals_per_leg)["_price"]
+                                _margin = float(_bess_power_mw * _interval_hours * ((_bess_rte_pct / 100.0) * _discharge_prices.sum() - _charge_prices.sum()))
+                                _daily_spread_results.append({"Date": pd.Timestamp(_day), "Gross spread margin ($)": _margin})
+                            if _daily_spread_results:
+                                _spread_df = pd.DataFrame(_daily_spread_results)
+                                _bs1, _bs2, _bs3 = st.columns(3)
+                                _bs1.metric("Days analyzed", f"{len(_spread_df):,}")
+                                _bs2.metric("Mean daily spread margin", f"${_spread_df['Gross spread margin ($)'].mean():,.0f}")
+                                _bs3.metric("Total observed-period spread margin", f"${_spread_df['Gross spread margin ($)'].sum():,.0f}")
+                                _spread_fig = px.bar(_spread_df, x="Date", y="Gross spread margin ($)", title=f"Daily spread margin benchmark · {int(_bess_duration_h)}h / {_bess_power_mw:g} MW")
+                                _spread_fig = style_chart(_spread_fig)
+                                st.plotly_chart(_spread_fig, use_container_width=True, key="signal_bess_spread_benchmark_chart")
+                                st.caption("The calculation selects the lowest and highest price intervals within each day, so it is an indicative spread screen rather than a feasible dispatch schedule or forecast revenue. Check the source's time interval and price units before using the output.")
+                            else:
+                                st.info("There are not enough distinct price intervals per day to evaluate the selected storage duration.")
+            except Exception as exc:
+                st.error(f"Could not read the uploaded LMP file: {exc}")
+
+    if _g_tool == "Upload curtailment data":
+        st.markdown('<div class="section-title">Renewable curtailment intelligence</div>', unsafe_allow_html=True)
+        st.caption("Upload historical wind/solar generation and curtailment records to quantify curtailed output and identify periods worth further BESS assessment. This does not infer curtailment when it is absent from the source.")
+        curtailment_upload = st.file_uploader(
+            "Upload curtailment / generation history (CSV or Excel)",
+            type=["csv", "xlsx", "xls"],
+            key="signal_curtailment_upload",
+            help="Include timestamp plus a curtailment MW or MWh column. Actual and potential generation columns are useful for context.",
+        )
+        if curtailment_upload is not None:
+            try:
+                curtailment_data = _read_signal_table(curtailment_upload)
+                if curtailment_data.empty:
+                    st.warning("The uploaded curtailment file is empty.")
+                else:
+                    _curt_date_candidates = [c for c in curtailment_data.columns if any(k in column_key(c) for k in ["datetime", "timestamp", "intervalending", "date", "time", "period"])]
+                    _curt_date_default = _curt_date_candidates[0] if _curt_date_candidates else curtailment_data.columns[0]
+                    _curt_date_col = st.selectbox("Curtailment timestamp / date column", list(curtailment_data.columns), index=list(curtailment_data.columns).index(_curt_date_default), key="signal_curtailment_date_col")
+                    _curt_numeric_candidates = []
+                    for _curt_col in curtailment_data.columns:
+                        if _curt_col == _curt_date_col:
+                            continue
+                        _curt_numeric_values = pd.to_numeric(curtailment_data[_curt_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
+                        if _curt_numeric_values.notna().any():
+                            _curt_numeric_candidates.append(_curt_col)
+                    _curt_named_candidates = [c for c in _curt_numeric_candidates if any(k in column_key(c) for k in ["curtail", "spill", "constrainedenergy", "lostgeneration"])]
+                    if not _curt_numeric_candidates:
+                        st.warning("No numeric curtailment or generation column was detected in the uploaded file.")
+                    else:
+                        _curt_value_default = _curt_named_candidates[0] if _curt_named_candidates else _curt_numeric_candidates[0]
+                        _curt_value_col = st.selectbox("Curtailment value column", _curt_numeric_candidates, index=_curt_numeric_candidates.index(_curt_value_default), key="signal_curtailment_value_col")
+                        _curt_work = curtailment_data.copy()
+                        _curt_work["_timestamp"] = pd.to_datetime(_curt_work[_curt_date_col], errors="coerce", utc=True)
+                        _curt_work["_curtailed_value"] = pd.to_numeric(_curt_work[_curt_value_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
+                        _curt_work = _curt_work.dropna(subset=["_timestamp", "_curtailed_value"]).sort_values("_timestamp")
+                        if _curt_work.empty:
+                            st.warning("No valid dated curtailment values were found. Check the selected columns.")
+                        else:
+                            _cu1, _cu2, _cu3 = st.columns(3)
+                            _cu1.metric("Valid records", f"{len(_curt_work):,}")
+                            _cu2.metric("Sum of reported values", f"{_curt_work['_curtailed_value'].sum():,.2f}")
+                            _cu3.metric("Intervals with positive values", f"{(_curt_work['_curtailed_value'] > 0).sum():,}")
+                            _curt_fig = px.line(_curt_work, x="_timestamp", y="_curtailed_value", title=f"Uploaded curtailment series · {_curt_value_col}", labels={"_timestamp": "Timestamp (UTC)", "_curtailed_value": str(_curt_value_col)})
+                            _curt_fig = style_chart(_curt_fig)
+                            st.plotly_chart(_curt_fig, use_container_width=True, key="signal_curtailment_history_chart")
+                            st.caption("The sum retains the unit of the selected source column. Confirm whether it represents MW, MWh or another measure and whether values are actual curtailment before using it for storage sizing.")
+                            st.download_button("Download cleaned curtailment records", data=_curt_work[["_timestamp", "_curtailed_value"]].rename(columns={"_timestamp": "timestamp_utc", "_curtailed_value": "curtailment_value"}).to_csv(index=False).encode("utf-8"), file_name="sunstripe_cleaned_curtailment.csv", mime="text/csv", key="signal_curtailment_download")
+            except Exception as exc:
+                st.error(f"Could not read the uploaded curtailment file: {exc}")
 
 
 # ============================================================
