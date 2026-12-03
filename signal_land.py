@@ -189,7 +189,37 @@ def arcgis_query(urls, bbox, out_fields="*", geometry=True, timeout=40):
                 return feats, bool(body.get("exceededTransferLimit")), url
             except Exception as exc:
                 errors.append(f"{url.split('/services/')[-1]} {method.upper()}: {str(exc)[:100]}")
-    raise RuntimeError("; ".join(errors[:3]))
+    # Query is switched off on some public map services (TxGIO); "identify" uses the Map capability instead.
+    for url in urls:
+        try:
+            feats, trunc = arcgis_identify(url, bbox, geometry, timeout)
+            return feats, trunc, url + " (identify)"
+        except Exception as exc:
+            errors.append(f"{url.split('/services/')[-1]} identify: {str(exc)[:100]}")
+    raise RuntimeError("; ".join(errors[:2] + errors[-2:]))
+
+
+def arcgis_identify(layer_url, bbox, geometry=True, timeout=40):
+    root, layer_id = layer_url.rstrip("/").rsplit("/", 1)
+    minx, miny, maxx, maxy = bbox
+    w = 1000
+    h = max(200, int(w * (maxy - miny) / max(maxx - minx, 1e-9)))
+    params = {"geometry": f"{minx},{miny},{maxx},{maxy}", "geometryType": "esriGeometryEnvelope", "sr": "4326",
+              "layers": f"all:{layer_id}", "tolerance": "0", "mapExtent": f"{minx},{miny},{maxx},{maxy}",
+              "imageDisplay": f"{w},{min(h, 4000)},96", "returnGeometry": "true" if geometry else "false",
+              "f": "json"}
+    r = requests.get(root + "/identify", params=params, headers=sg.HEADERS, timeout=timeout)
+    r.raise_for_status()
+    body = r.json()
+    if "error" in body:
+        err = body["error"]
+        raise RuntimeError(f"{err.get('message')} {err.get('details') or ''}")
+    feats = []
+    for res in body.get("results") or []:
+        attrs = {k: (None if str(v) in ("Null", "") else v) for k, v in (res.get("attributes") or {}).items()}
+        g = sg._esri_geometry(res.get("geometry")) if geometry else None
+        feats.append({"attributes": attrs, "geometry": g})
+    return feats, len(feats) >= 2000
 
 
 def state_parcels(site, state_code, buffer_mi=0.0):
@@ -580,7 +610,7 @@ def _money(v):
     return f"${v:,.0f}" if v else "—"
 
 
-def render_signal_l(site, dd, lookup_parcel=None):
+def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
     from streamlit_folium import st_folium
 
     import signal_site_ui as ui
@@ -596,7 +626,7 @@ def render_signal_l(site, dd, lookup_parcel=None):
     if not state_code:
         st.info("Run **site due diligence** in S first so the state and county are known.")
         return
-    key = _secret("PARCELED_API_KEY") or _secret("PARCEL_DATA_API_KEY")
+    key = (api_key or "").strip() or _secret("PARCELED_API_KEY") or _secret("PARCEL_DATA_API_KEY")
     nass_key = _secret("NASS_API_KEY")
 
     has_state = state_code in STATE_LAYERS
