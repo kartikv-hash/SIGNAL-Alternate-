@@ -454,7 +454,9 @@ def render_signal_i(site, dd):
         upload = st.file_uploader("Queue file (CSV or Excel)", type=["csv", "xlsx", "xls"], key="signal_i_upload",
                                   help="Any queue export with project, county, state, POI, MW and status columns.")
 
-    if st.button("Load queue and analyse this site", type="primary", key="signal_i_run"):
+    res_now = st.session_state.get("signal_i_result")
+    auto = source_choice.startswith("Live ") and (not res_now or res_now["site_geom"] != site["geometry"])
+    if st.button("Load queue and analyse this site", type="primary", key="signal_i_run") or auto:
         try:
             with st.spinner("Loading the queue and nearby counties…"):
                 if source_choice.startswith("Live "):
@@ -617,26 +619,104 @@ def ercotqueue_embeddable(url=ERCOTQUEUE_URL):
 
 
 def render_ercotqueue_map(site=None):
-    """Embed the ERCOTQueue.com interactive queue map, with a link-out fallback."""
+    """ERCOTQueue.com blocks embedding, so show a branded link card instead of an iframe."""
     import streamlit as st
-
-    @st.cache_data(ttl=24 * 3600, show_spinner=False)
-    def _check():
-        return ercotqueue_embeddable()
-
-    st.markdown("#### ERCOT queue map (ERCOTQueue.com)")
-    st.caption("Independent public research site tracking the ERCOT generation interconnection queue from application "
-               "to operation, with project pages, developer track records and monthly changes.")
+    where = ""
     if site:
         lat, lon = site["centroid"]
-        st.caption(f"Your site is at {lat:.5f}, {lon:.5f}. Search or pan to it on the map; the site does not publish "
-                   "a way to open the map at a given location.")
-    allowed = _check()
-    if allowed is False:
-        st.info("ERCOTQueue.com does not allow its map to be embedded inside other apps, so it opens in a new tab.")
-    else:
-        try:
-            st.components.v1.iframe(ERCOTQUEUE_URL, height=760, scrolling=True)
-        except Exception:
-            st.info("The map could not be embedded here; open it in a new tab.")
-    st.link_button("Open ERCOTQueue.com in a new tab", ERCOTQUEUE_URL, use_container_width=False)
+        where = (f'<div style="font-size:12px;color:#6b6570;margin-top:6px;">Your site: {lat:.5f}, {lon:.5f}. '
+                 'Search or pan to it on their map.</div>')
+    st.markdown(
+        f'''<div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;
+        border:1px solid #E7E0DB;border-left:4px solid #E8392D;border-radius:14px;padding:16px 18px;
+        background:#FFFFFF;margin:6px 0 18px;box-shadow:0 4px 14px rgba(25,20,35,.04);">
+          <div style="min-width:240px;flex:1;">
+            <div style="font-size:11px;font-weight:800;letter-spacing:1.3px;color:#E8392D;">EXTERNAL MAP</div>
+            <div style="font-size:17px;font-weight:750;color:#111526;margin-top:3px;">ERCOT queue map on ERCOTQueue.com</div>
+            <div style="font-size:13px;color:#55515A;margin-top:4px;line-height:1.5;">Independent research site tracking every
+            ERCOT interconnection request from application to operation, with project pages and developer track records.
+            It opens in a new tab because the site does not allow embedding.</div>{where}
+          </div>
+          <a href="{ERCOTQUEUE_URL}" target="_blank" rel="noopener"
+             style="display:inline-block;padding:10px 18px;border-radius:22px;background:#E8392D;color:#FFFFFF !important;
+             font-weight:700;font-size:13px;text-decoration:none;white-space:nowrap;">Open ERCOTQueue.com ↗</a>
+        </div>''',
+        unsafe_allow_html=True,
+    )
+
+
+def render_ercot_queue_overview(site=None, dd=None):
+    """Live ERCOT interconnection queue (ERCOT GIS report via gridstatus), with the site's county highlighted."""
+    import plotly.express as px
+    import streamlit as st
+
+    st.markdown("#### ERCOT interconnection queue (live)")
+    st.caption("ERCOT's monthly Generator Interconnection Status (GIS) report, loaded live through gridstatus.")
+    try:
+        with st.spinner("Loading the ERCOT interconnection queue…"):
+            q = _cached_live("ERCOT")
+    except Exception as exc:
+        st.warning(f"The live ERCOT queue could not be loaded right now ({str(exc)[:160]}). "
+                   "Retry later, or upload a queue file below.")
+        return
+    site_county = ""
+    if dd:
+        site_county = _county_name_key(((dd.get("location") or {}).get("county")) or "")
+
+    f1, f2, f3 = st.columns([1.2, 1.4, 1])
+    with f1:
+        statuses = st.multiselect("Status", sorted(q["status"].unique()), default=["Active"] if "Active" in set(q["status"]) else None,
+                                  key="signal_ercot_live_status")
+    with f2:
+        techs = st.multiselect("Technology", sorted(q["technology"].unique()), key="signal_ercot_live_tech",
+                               placeholder="All technologies")
+    with f3:
+        only_county = st.toggle("Only the site's county", value=False, key="signal_ercot_live_county",
+                                disabled=not site_county)
+    view = q.copy()
+    if statuses:
+        view = view[view["status"].isin(statuses)]
+    if techs:
+        view = view[view["technology"].isin(techs)]
+    if only_county and site_county:
+        view = view[view["county_keys"].map(lambda ks: site_county in ks)]
+
+    k = st.columns(4)
+    k[0].metric("Requests in view", f"{len(view):,}")
+    k[1].metric("Capacity in view", f"{view['mw'].sum() / 1000:,.1f} GW")
+    if site_county:
+        cty = view[view["county_keys"].map(lambda ks: site_county in ks)]
+        k[2].metric("In the site's county", f"{len(cty):,}", f"{cty['mw'].sum():,.0f} MW", delta_color="off")
+    storage = view[view["technology"].str.contains("Storage", na=False)]
+    k[3].metric("Includes storage", f"{storage['mw'].sum() / 1000:,.1f} GW")
+
+    c1, c2 = st.columns(2)
+    with c1:
+        tech = view.groupby("technology")["mw"].sum().reset_index().sort_values("mw", ascending=False)
+        if not tech.empty:
+            fig = px.bar(tech, x="technology", y="mw", title="Capacity by technology",
+                         labels={"technology": "", "mw": "MW"}, color_discrete_sequence=["#E8392D"])
+            fig.update_layout(height=320, margin=dict(t=50, b=10, l=10, r=10), paper_bgcolor="#FBF9F7", plot_bgcolor="#FBF9F7")
+            st.plotly_chart(fig, use_container_width=True)
+    with c2:
+        cod = view.dropna(subset=["cod"])
+        if not cod.empty:
+            cod = cod.assign(year=cod["cod"].dt.year.astype(int)).groupby(["year", "technology"])["mw"].sum().reset_index()
+            fig = px.bar(cod, x="year", y="mw", color="technology", title="Capacity by projected COD year",
+                         labels={"year": "", "mw": "MW", "technology": ""})
+            fig.update_layout(height=320, margin=dict(t=50, b=10, l=10, r=10), paper_bgcolor="#FBF9F7", plot_bgcolor="#FBF9F7")
+            st.plotly_chart(fig, use_container_width=True)
+    counties = view.assign(county_label=view["county"].str.title()).groupby("county_label")["mw"].agg(["count", "sum"]).reset_index()
+    counties = counties[counties["county_label"] != ""].nlargest(15, "sum").sort_values("sum")
+    if not counties.empty:
+        counties["is_site"] = counties["county_label"].map(lambda c: "Site county" if _county_name_key(c) == site_county else "Other")
+        fig = px.bar(counties, x="sum", y="county_label", orientation="h", color="is_site", text="count",
+                     color_discrete_map={"Site county": "#E8392D", "Other": "#142B49"},
+                     title="Top 15 counties by capacity in view", labels={"sum": "MW", "county_label": "", "is_site": ""})
+        fig.update_traces(texttemplate="%{text} req.", textposition="outside", cliponaxis=False)
+        fig.update_layout(height=430, margin=dict(t=50, b=10, l=10, r=40), paper_bgcolor="#FBF9F7", plot_bgcolor="#FBF9F7")
+        st.plotly_chart(fig, use_container_width=True)
+    cols = ["queue_id", "project", "developer", "technology", "mw", "status", "county", "poi", "queue_date", "cod", "ia_status"]
+    st.dataframe(view[cols].sort_values("mw", ascending=False), hide_index=True, use_container_width=True, height=360)
+    st.download_button("Download ERCOT queue view (CSV)", view[cols].to_csv(index=False).encode("utf-8"),
+                       file_name="ercot_queue_view.csv", mime="text/csv", key="signal_ercot_live_dl")
