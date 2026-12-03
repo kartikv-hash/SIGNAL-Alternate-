@@ -1,0 +1,591 @@
+"""SIGNAL I: interconnection queue analysis for the active site from S.
+
+Queue sources, in order of preference:
+  1. Live ISO/RTO queues through the open-source `gridstatus` library
+     (ERCOT, CAISO, MISO, PJM, SPP, NYISO, ISO-NE). PJM may need PJM_API_KEY.
+  2. A queue workbook kept in the repository, e.g. Berkeley Lab's "Queued Up"
+     dataset (covers non-RTO utilities such as Southern Company and Duke).
+  3. A queue file the user uploads (utility OASIS export, cluster list, etc.).
+
+Every source is normalised to one schema, then filtered to counties within a
+chosen radius of the site and to points of interconnection whose names match
+substations found near the site in S. Nothing is inferred when a field is missing.
+
+Keep this file beside app.py.
+"""
+
+import io
+import json
+import math
+import os
+import re
+from datetime import datetime
+from pathlib import Path
+
+import pandas as pd
+
+import signal_geo as sg
+
+TIGER_COUNTIES = "https://tigerweb.geo.census.gov/arcgis/rest/services/TIGERweb/State_County/MapServer/1"
+
+STATE_FIPS = {
+    "01": "AL", "02": "AK", "04": "AZ", "05": "AR", "06": "CA", "08": "CO", "09": "CT", "10": "DE", "11": "DC",
+    "12": "FL", "13": "GA", "15": "HI", "16": "ID", "17": "IL", "18": "IN", "19": "IA", "20": "KS", "21": "KY",
+    "22": "LA", "23": "ME", "24": "MD", "25": "MA", "26": "MI", "27": "MN", "28": "MS", "29": "MO", "30": "MT",
+    "31": "NE", "32": "NV", "33": "NH", "34": "NJ", "35": "NM", "36": "NY", "37": "NC", "38": "ND", "39": "OH",
+    "40": "OK", "41": "OR", "42": "PA", "44": "RI", "45": "SC", "46": "SD", "47": "TN", "48": "TX", "49": "UT",
+    "50": "VT", "51": "VA", "53": "WA", "54": "WV", "55": "WI", "56": "WY",
+}
+
+# Which live ISO queues can cover a state (first entry is the default).
+ISO_FOR_STATE = {
+    "TX": ["ERCOT", "SPP", "MISO"], "CA": ["CAISO"], "NY": ["NYISO"],
+    "ME": ["ISO-NE"], "NH": ["ISO-NE"], "VT": ["ISO-NE"], "MA": ["ISO-NE"], "RI": ["ISO-NE"], "CT": ["ISO-NE"],
+    "PA": ["PJM"], "NJ": ["PJM"], "MD": ["PJM"], "DE": ["PJM"], "DC": ["PJM"], "VA": ["PJM"], "WV": ["PJM"],
+    "OH": ["PJM"], "IL": ["PJM", "MISO"], "IN": ["MISO", "PJM"], "MI": ["MISO", "PJM"], "KY": ["PJM", "MISO"],
+    "NC": ["PJM"], "MN": ["MISO"], "WI": ["MISO"], "IA": ["MISO"], "MO": ["MISO", "SPP"], "AR": ["MISO", "SPP"],
+    "LA": ["MISO"], "MS": ["MISO"], "ND": ["MISO", "SPP"], "SD": ["SPP", "MISO"], "MT": ["MISO"],
+    "KS": ["SPP"], "OK": ["SPP"], "NE": ["SPP"], "NM": ["SPP"],
+}
+NON_RTO_NOTE = {
+    "GA": "Georgia is served by Southern Company (no RTO). Its queue is published on Southern Company's OASIS; "
+          "use Berkeley Lab's Queued Up file or upload the OASIS queue export.",
+    "AL": "Alabama is served by Southern Company and TVA (no RTO). Use Berkeley Lab's Queued Up file or upload the "
+          "Southern Company OASIS queue export.",
+    "NC": "Most of North Carolina is Duke Energy (no RTO); only the northeast corner is PJM. For Duke, use the DEC / DEP "
+          "tools further down this tab or Berkeley Lab's Queued Up file.",
+    "SC": "South Carolina utilities (Duke, Dominion SC, Santee Cooper) are not in an RTO. Use the DEC / DEP tools further "
+          "down this tab, Berkeley Lab's Queued Up file, or upload a utility queue export.",
+    "FL": "Florida utilities are not in an RTO. Use Berkeley Lab's Queued Up file or upload a utility queue export.",
+    "TN": "Tennessee is served by TVA (no RTO). Use Berkeley Lab's Queued Up file or upload TVA's queue export.",
+}
+GRIDSTATUS_CLASS = {"ERCOT": "Ercot", "CAISO": "CAISO", "MISO": "MISO", "PJM": "PJM",
+                    "SPP": "SPP", "NYISO": "NYISO", "ISO-NE": "ISONE"}
+
+ALIASES = {
+    "queue_id": ["queue id", "q_id", "queue number", "queue position", "project id", "inr", "request id", "gen int id"],
+    "project": ["project name", "project_name", "facility name", "name"],
+    "developer": ["interconnecting entity", "developer", "entity", "customer", "applicant"],
+    "county": ["county", "counties", "county_state_pairs"],
+    "state": ["state", "states"],
+    "poi": ["interconnection location", "poi_name", "poi", "point of interconnection", "poi name",
+            "interconnection point", "substation", "proposed poi"],
+    "utility": ["transmission owner", "utility", "to", "transmission provider"],
+    "technology": ["generation type", "type_clean", "fuel", "technology", "project type", "type1", "fuel type"],
+    "mw": ["capacity (mw)", "summer capacity (mw)", "mw1", "requested mw", "capacity mw", "mw", "net mw",
+           "max output (mw)", "nameplate (mw)"],
+    "status": ["status", "q_status", "queue status", "project status"],
+    "queue_date": ["queue date", "q_date", "date of request", "request date", "application date"],
+    "cod": ["proposed completion date", "prop_date", "proposed cod", "projected cod", "in-service date", "commercial operation date"],
+    "ia_status": ["ia_status_clean", "ia status", "interconnection agreement status", "ia signed", "study phase", "study status"],
+}
+
+
+def _key(text):
+    return re.sub(r"[^a-z0-9]", "", str(text).lower())
+
+
+def _pick(df, names):
+    keys = {_key(c): c for c in df.columns}
+    for name in names:
+        if _key(name) in keys:
+            return keys[_key(name)]
+    return None
+
+
+def _find_header(raw):
+    for i in range(min(30, len(raw))):
+        vals = {_key(v) for v in raw.iloc[i].tolist() if pd.notna(v)}
+        if vals & {"qid", "queueid", "queuenumber", "projectname", "inr"} and vals & {"state", "county", "qstatus", "status"}:
+            return i
+    return None
+
+
+def read_queue_file(name, content):
+    """Read a CSV or Excel queue (any sheet) into a raw DataFrame."""
+    lower = name.lower()
+    if lower.endswith(".csv"):
+        return pd.read_csv(io.BytesIO(content))
+    sheets = pd.read_excel(io.BytesIO(content), sheet_name=None, header=None)
+    best = None
+    for sheet, raw in sheets.items():
+        row = _find_header(raw)
+        if row is None:
+            continue
+        df = raw.iloc[row + 1:].copy()
+        df.columns = [str(c).strip() for c in raw.iloc[row].tolist()]
+        df = df.dropna(how="all")
+        if best is None or len(df) > len(best):
+            best = df
+    if best is None:
+        first = next(iter(sheets.values()))
+        best = pd.read_excel(io.BytesIO(content), header=0)
+    return best
+
+
+def _status(text):
+    t = str(text or "").lower()
+    if not t or t in ("nan", "none"):
+        return "Unknown"
+    if "withdraw" in t:
+        return "Withdrawn"
+    if any(k in t for k in ("operat", "complete", "in service", "commercial", "done")):
+        return "Operational"
+    if "suspend" in t:
+        return "Suspended"
+    return "Active"
+
+
+def _tech(text):
+    t = str(text or "").lower()
+    has_solar = "solar" in t or "photovolt" in t or re.search(r"\bpv\b", t)
+    has_store = "batter" in t or "storage" in t or "bess" in t
+    if has_solar and has_store:
+        return "Solar + Storage"
+    if has_solar:
+        return "Solar"
+    if "wind" in t and has_store:
+        return "Wind + Storage"
+    if "wind" in t:
+        return "Wind"
+    if has_store:
+        return "Storage"
+    if any(k in t for k in ("gas", "combustion", "combined cycle", " ct", "cc", "methane")):
+        return "Gas"
+    if "nuclear" in t:
+        return "Nuclear"
+    if "hydro" in t:
+        return "Hydro"
+    if "load" in t:
+        return "Load"
+    return "Other" if t and t != "nan" else "Unknown"
+
+
+def normalize_queue(raw, source):
+    df = pd.DataFrame(index=raw.index)
+    for field, names in ALIASES.items():
+        col = _pick(raw, names)
+        df[field] = raw[col] if col is not None else None
+    df["mw"] = pd.to_numeric(df["mw"].astype(str).str.replace(r"[^\d.\-]", "", regex=True), errors="coerce")
+    df["status_raw"] = df["status"].astype(str)
+    df["status"] = df["status"].map(_status)
+    df["technology"] = df["technology"].map(_tech)
+    for c in ("queue_date", "cod"):
+        df[c] = pd.to_datetime(df[c], errors="coerce")
+    df["state"] = df["state"].map(_state_code)
+    df["county_keys"] = df["county"].map(_county_keys)
+    df["source"] = source
+    for c in ("queue_id", "project", "developer", "county", "poi", "utility", "ia_status"):
+        df[c] = df[c].fillna("").astype(str).str.strip().replace({"nan": "", "None": ""})
+    return df.reset_index(drop=True)
+
+
+def _state_code(value):
+    text = str(value or "").strip()
+    if not text or text.lower() == "nan":
+        return ""
+    first = re.split(r"[/,;&]", text)[0].strip()
+    if len(first) == 2:
+        return first.upper()
+    return sg.STATE_CODES.get(first.lower(), first.upper()[:2])
+
+
+def _county_name_key(text):
+    t = str(text or "").lower()
+    t = re.sub(r"\b(county|parish|borough|census area|municipality)\b", "", t)
+    return re.sub(r"[^a-z]", "", t)
+
+
+def _county_keys(value):
+    text = str(value or "")
+    if not text or text.lower() == "nan":
+        return []
+    # LBNL writes "county_state" pairs like "pike_ga, lamar_ga"; others use "/" or ",".
+    parts = re.split(r"[/,;&]|\band\b", text)
+    keys = []
+    for p in parts:
+        p = re.sub(r"_[a-z]{2}$", "", p.strip().lower())
+        k = _county_name_key(p)
+        if k:
+            keys.append(k)
+    return keys
+
+
+# ============================================================
+# QUEUE SOURCES
+# ============================================================
+
+def load_gridstatus_queue(iso):
+    """Live queue from gridstatus; raises with a readable message on failure."""
+    try:
+        import gridstatus
+    except ImportError as exc:
+        raise RuntimeError("The gridstatus package is not installed. Add 'gridstatus' to requirements.txt.") from exc
+    cls = getattr(gridstatus, GRIDSTATUS_CLASS[iso], None)
+    if cls is None:
+        raise RuntimeError(f"gridstatus has no {iso} class in this version.")
+    raw = cls().get_interconnection_queue()
+    return normalize_queue(raw, f"{iso} interconnection queue (live, via gridstatus)")
+
+
+def repository_queue_files(root=None):
+    root = Path(root or Path(__file__).resolve().parent)
+    pattern = re.compile(r"(queued.?up|interconnection.?queue|queue)", re.I)
+    found = []
+    for path in root.glob("*"):
+        if path.is_file() and path.suffix.lower() in (".xlsx", ".xls", ".csv") and pattern.search(path.stem):
+            found.append(path)
+    return sorted(found)
+
+
+# ============================================================
+# NEARBY COUNTIES AND ANALYSIS
+# ============================================================
+
+def nearby_counties(site, radius_mi):
+    feats, _ = sg.query_layer(TIGER_COUNTIES, site["bbox"], radius_mi,
+                              out_fields="NAME,BASENAME,STATE,GEOID", max_records=400,
+                              extra={"maxAllowableOffset": 0.003})
+    out = []
+    for f in feats:
+        a = f["attributes"]
+        rings = f["geometry"]["parts"]
+        d = sg.distance_to_site_mi(site, rings)
+        if d is None or d > radius_mi:
+            continue
+        name = a.get("BASENAME") or a.get("NAME") or ""
+        out.append({
+            "county": a.get("NAME") or name, "key": _county_name_key(name),
+            "state": STATE_FIPS.get(str(a.get("STATE")).zfill(2), ""), "geoid": a.get("GEOID"),
+            "distance_mi": round(d, 1), "rings": rings,
+        })
+    return sorted(out, key=lambda c: c["distance_mi"])
+
+
+def _sub_tokens(name):
+    t = str(name or "").upper()
+    t = re.sub(r"\b\d+(\.\d+)?\s*KV\b", " ", t)
+    t = re.sub(r"\b(SUBSTATION|SUB|SWITCHING|SWITCHYARD|STATION|SS|TAP|SW|POI|KV|THE)\b", " ", t)
+    return re.findall(r"[A-Z]{3,}|\d+", t)
+
+
+def match_poi(queue, substations):
+    """Map each nearby substation to queue rows whose POI text contains all its name tokens."""
+    poi_norm = queue["poi"].str.upper().fillna("")
+    matches = {}
+    for s in substations:
+        tokens = _sub_tokens(s["name"])
+        if not any(len(tok) >= 4 and tok.isalpha() for tok in tokens) or "UNKNOWN" in tokens:
+            continue
+        hit = pd.Series(True, index=queue.index)
+        for tok in tokens:
+            hit &= poi_norm.str.contains(r"\b" + re.escape(tok) + r"\b", regex=True, na=False)
+        if hit.any():
+            matches[s["name"]] = {"substation": s, "index": list(queue.index[hit])}
+    return matches
+
+
+def analyse_queue(queue, site, dd, counties):
+    loc = dd.get("location") or {}
+    site_state = loc.get("state_code") or ""
+    states = {c["state"] for c in counties} | {site_state}
+    county_lookup = {(c["state"], c["key"]): c for c in counties}
+
+    def in_area(row):
+        if row["state"] and row["state"] not in states:
+            return None
+        for k in row["county_keys"]:
+            c = county_lookup.get((row["state"] or site_state, k))
+            if c is None and not row["state"]:
+                c = next((cc for cc in counties if cc["key"] == k), None)
+            if c:
+                return c
+        return None
+
+    area = queue.apply(in_area, axis=1)
+    queue = queue.assign(county_match=area.map(lambda c: c["county"] if c else ""),
+                         county_dist=area.map(lambda c: c["distance_mi"] if c else None))
+    subs = (dd.get("substations") or {}).get("items", [])
+    poi = match_poi(queue, subs)
+    poi_hits = {i: name for name, m in poi.items() for i in m["index"]}
+    queue["poi_match"] = queue.index.map(lambda i: poi_hits.get(i, ""))
+    nearby = queue[(queue["county_match"] != "") | (queue["poi_match"] != "")].copy()
+
+    def mw(frame, status=None):
+        f = frame if status is None else frame[frame["status"] == status]
+        return float(f["mw"].sum(skipna=True))
+
+    active = nearby[nearby["status"] == "Active"]
+    resolved = nearby[nearby["status"].isin(["Withdrawn", "Operational"])]
+    state_q = queue[queue["state"] == site_state] if site_state else queue
+    state_resolved = state_q[state_q["status"].isin(["Withdrawn", "Operational"])]
+
+    def wd_rate(frame):
+        return round(float(100 * (frame["status"] == "Withdrawn").sum() / len(frame)), 1) if len(frame) else None
+
+    now = pd.Timestamp(datetime.now())
+    ages = (now - active["queue_date"]).dt.days / 365.25
+    by_county = []
+    for c in counties:
+        sub = nearby[nearby["county_match"] == c["county"]]
+        by_county.append({
+            "county": c["county"], "state": c["state"], "distance_mi": c["distance_mi"],
+            "active_n": int((sub["status"] == "Active").sum()), "active_mw": round(mw(sub, "Active"), 1),
+            "withdrawn_n": int((sub["status"] == "Withdrawn").sum()),
+            "operational_n": int((sub["status"] == "Operational").sum()),
+            "operational_mw": round(mw(sub, "Operational"), 1),
+        })
+    by_poi = []
+    for name, m in poi.items():
+        sub = queue.loc[m["index"]]
+        s = m["substation"]
+        by_poi.append({
+            "substation": name, "distance_mi": s["distance_mi"], "max_kv": s.get("max_kv"),
+            "active_n": int((sub["status"] == "Active").sum()), "active_mw": round(mw(sub, "Active"), 1),
+            "withdrawn_n": int((sub["status"] == "Withdrawn").sum()),
+            "operational_n": int((sub["status"] == "Operational").sum()),
+            "lat": s["lat"], "lon": s["lon"],
+        })
+    by_poi.sort(key=lambda r: r["distance_mi"])
+    tech = (active.groupby("technology")["mw"].agg(["count", "sum"]).reset_index()
+            .rename(columns={"count": "projects", "sum": "mw"}).sort_values("mw", ascending=False))
+    return {
+        "queue_rows": len(queue), "nearby": nearby, "active": active,
+        "metrics": {
+            "active_n": len(active), "active_mw": round(mw(active), 1),
+            "active_storage_mw": round(float(active[active["technology"].str.contains("Storage")]["mw"].sum()), 1),
+            "operational_mw": round(mw(nearby, "Operational"), 1),
+            "withdrawn_n": int((nearby["status"] == "Withdrawn").sum()),
+            "withdrawal_rate_area": wd_rate(resolved),
+            "withdrawal_rate_state": wd_rate(state_resolved),
+            "median_age_yr": round(float(ages.median()), 1) if ages.notna().any() else None,
+            "poi_matched_n": int((nearby["poi_match"] != "").sum()),
+            "state_active_mw": round(mw(state_q, "Active"), 1),
+        },
+        "by_county": sorted(by_county, key=lambda r: r["distance_mi"]),
+        "by_poi": by_poi,
+        "tech": tech,
+    }
+
+
+def findings(analysis, radius_mi, source):
+    m = analysis["metrics"]
+    out = [f"Queue source: {source}. {analysis['queue_rows']:,} records were screened."]
+    out.append(f"Within {radius_mi} miles (by county) or at nearby substations: {m['active_n']} active requests "
+               f"totalling {m['active_mw']:,.0f} MW, of which {m['active_storage_mw']:,.0f} MW includes storage.")
+    if m["withdrawal_rate_area"] is not None:
+        line = f"Withdrawal rate among resolved nearby requests: {m['withdrawal_rate_area']}%"
+        if m["withdrawal_rate_state"] is not None:
+            line += f" (state-wide {m['withdrawal_rate_state']}%)."
+        out.append(line)
+    if m["median_age_yr"] is not None:
+        out.append(f"Median age of active nearby requests: {m['median_age_yr']} years since queue entry.")
+    if analysis["by_poi"]:
+        top = max(analysis["by_poi"], key=lambda r: r["active_mw"])
+        out.append(f"{len(analysis['by_poi'])} nearby substations appear as a POI in the queue. Most contested: "
+                   f"{top['substation']} ({top['distance_mi']} mi) with {top['active_mw']:,.0f} MW active.")
+    else:
+        out.append("No queue POI names matched substations near the site (names often differ between datasets).")
+    out.append("Queued MW shows competition for grid capacity; it is not available capacity and many requests withdraw.")
+    return out
+
+
+def report_section(analysis, radius_mi, source):
+    act = analysis["active"].sort_values(["county_dist", "mw"], ascending=[True, False]).head(40)
+    return {
+        "title": "I - Interconnection queue near the site",
+        "paragraphs": findings(analysis, radius_mi, source),
+        "tables": [
+            {"title": "Queue activity by county", "sheet": "I - Queue by County",
+             "columns": ["County", "State", "Dist (mi)", "Active", "Active MW", "Withdrawn", "Operational", "Operational MW"],
+             "rows": [[r["county"], r["state"], r["distance_mi"], r["active_n"], r["active_mw"], r["withdrawn_n"],
+                       r["operational_n"], r["operational_mw"]] for r in analysis["by_county"]]},
+            {"title": "Nearby substations named as a POI in the queue", "sheet": "I - POI Competition",
+             "columns": ["Substation", "Dist (mi)", "Max kV", "Active", "Active MW", "Withdrawn", "Operational"],
+             "rows": [[r["substation"], r["distance_mi"], r["max_kv"], r["active_n"], r["active_mw"], r["withdrawn_n"],
+                       r["operational_n"]] for r in analysis["by_poi"]]},
+            {"title": "Active requests nearby (closest counties first)", "sheet": "I - Active Queue Nearby",
+             "columns": ["Queue ID", "Project", "Technology", "MW", "County", "POI", "Queue date", "Proposed COD", "IA / study status"],
+             "rows": [[r["queue_id"], r["project"], r["technology"], r["mw"], r["county"], r["poi"],
+                       r["queue_date"].strftime("%Y-%m-%d") if pd.notna(r["queue_date"]) else "",
+                       r["cod"].strftime("%Y-%m-%d") if pd.notna(r["cod"]) else "", r["ia_status"]]
+                      for _, r in act.iterrows()]},
+        ],
+    }
+
+
+# ============================================================
+# STREAMLIT UI
+# ============================================================
+
+def render_signal_i(site, dd):
+    import folium
+    import plotly.express as px
+    import streamlit as st
+    from streamlit_folium import st_folium
+
+    import signal_site_ui as ui
+
+    st.markdown('<div class="section-title">Interconnection queue around this site</div>', unsafe_allow_html=True)
+    if not site:
+        return
+    if not dd:
+        st.info("Run **site due diligence** in S first; this analysis uses the site's county and nearby substations.")
+        return
+    loc = dd.get("location") or {}
+    st_code = loc.get("state_code") or ""
+    isos = ISO_FOR_STATE.get(st_code, [])
+    repo_files = repository_queue_files()
+
+    c1, c2, c3 = st.columns([1.4, 1.2, 1])
+    sources = ([f"Live {iso} queue" for iso in isos] + [f"Repository file: {p.name}" for p in repo_files] + ["Upload a queue file"])
+    with c1:
+        source_choice = st.selectbox("Queue source", sources, key="signal_i_source")
+    with c2:
+        radius = st.select_slider("Search radius (by county)", [10, 25, 50, 75], value=25, key="signal_i_radius",
+                                  format_func=lambda v: f"{v} miles")
+    upload = None
+    with c3:
+        st.caption(f"Site state: **{loc.get('state') or 'not identified'}**")
+        st.caption(f"Market: {dd.get('market')}")
+    if st_code in NON_RTO_NOTE and not any(s.startswith("Repository") for s in sources):
+        st.info(NON_RTO_NOTE[st_code] + " Place the Queued Up workbook beside app.py (name containing 'queued_up') to load it automatically.")
+    if source_choice == "Upload a queue file":
+        upload = st.file_uploader("Queue file (CSV or Excel)", type=["csv", "xlsx", "xls"], key="signal_i_upload",
+                                  help="Any queue export with project, county, state, POI, MW and status columns.")
+
+    if st.button("Load queue and analyse this site", type="primary", key="signal_i_run"):
+        try:
+            with st.spinner("Loading the queue and nearby counties…"):
+                if source_choice.startswith("Live "):
+                    iso = source_choice.replace("Live ", "").replace(" queue", "")
+                    if iso == "PJM":
+                        try:
+                            key = str(st.secrets.get("PJM_API_KEY", "")).strip()
+                            if key:
+                                os.environ["PJM_API_KEY"] = key
+                        except Exception:
+                            pass
+                    queue = _cached_live(iso)
+                    source = f"{iso} interconnection queue (live via gridstatus, {datetime.now():%Y-%m-%d})"
+                elif source_choice.startswith("Repository file: "):
+                    path = next(p for p in repo_files if p.name == source_choice.split(": ", 1)[1])
+                    queue = normalize_queue(read_queue_file(path.name, path.read_bytes()), path.name)
+                    source = f"{path.name} (repository file)"
+                else:
+                    if upload is None:
+                        st.warning("Choose a queue file first.")
+                        return
+                    queue = normalize_queue(read_queue_file(upload.name, upload.getvalue()), upload.name)
+                    source = f"{upload.name} (uploaded)"
+                counties = _cached_counties(json.dumps(site["geometry"], sort_keys=True), radius)
+                analysis = analyse_queue(queue, site, dd, counties)
+            st.session_state["signal_i_result"] = {"site_geom": site["geometry"], "analysis": analysis,
+                                                   "counties": counties, "radius": radius, "source": source}
+            ui.set_extra_section("I", report_section(analysis, radius, source))
+        except Exception as exc:
+            st.error(f"Could not load the queue: {exc}")
+            if source_choice.startswith("Live "):
+                st.caption("Live queues come from ISO websites through gridstatus and occasionally fail or change format. "
+                           "Retry later, or use a repository or uploaded file.")
+
+    res = st.session_state.get("signal_i_result")
+    if not res or res["site_geom"] != site["geometry"]:
+        return
+    a, counties, radius = res["analysis"], res["counties"], res["radius"]
+    m = a["metrics"]
+    k = st.columns(6)
+    k[0].metric("Active requests nearby", f"{m['active_n']:,}")
+    k[1].metric("Active MW nearby", f"{m['active_mw']:,.0f}")
+    k[2].metric("…with storage", f"{m['active_storage_mw']:,.0f} MW")
+    k[3].metric("Withdrawal rate nearby", f"{m['withdrawal_rate_area']}%" if m["withdrawal_rate_area"] is not None else "n/a",
+                help="Withdrawn ÷ (withdrawn + operational) among nearby requests.")
+    k[4].metric("Median queue age", f"{m['median_age_yr']} yr" if m["median_age_yr"] is not None else "n/a")
+    k[5].metric("Nearby substations used as POI", f"{len(a['by_poi'])}")
+    for line in findings(a, radius, res["source"]):
+        st.markdown(f"- {line}")
+
+    # Map: counties shaded by active MW, POI substations sized by active MW, the site and HV lines.
+    st.markdown("#### Queue map")
+    fmap = folium.Map(location=list(site["centroid"]), zoom_start=9, tiles="CartoDB positron", control_scale=True)
+    max_mw = max([r["active_mw"] for r in a["by_county"]] + [1])
+    stats = {r["county"]: r for r in a["by_county"]}
+    cgroup = folium.FeatureGroup(name="Counties: active queue MW")
+    for c in counties:
+        r = stats.get(c["county"], {})
+        share = (r.get("active_mw", 0) or 0) / max_mw
+        color = "#FDECEA" if share == 0 else "#F7B3AB" if share < 0.33 else "#EE6F61" if share < 0.66 else "#C1121F"
+        folium.Polygon([(y, x) for ring in c["rings"][:1] for x, y in ring], color="#8a7f78", weight=1, fill=True,
+                       fill_color=color, fill_opacity=0.45,
+                       tooltip=f"{c['county']}, {c['state']} · {r.get('active_n', 0)} active · {r.get('active_mw', 0):,.0f} MW").add_to(cgroup)
+    cgroup.add_to(fmap)
+    lines = folium.FeatureGroup(name="Transmission 69 kV+ (from S)")
+    for t in (dd.get("transmission") or {}).get("items", []):
+        if (t["voltage_kv"] or 0) >= 69:
+            for p in t["paths"]:
+                folium.PolyLine([(y, x) for x, y in p], color=ui._kv_color(t["voltage_kv"]), weight=2.5,
+                                tooltip=f"{t['voltage_kv']:.0f} kV · {t['owner']}").add_to(lines)
+    lines.add_to(fmap)
+    pg = folium.FeatureGroup(name="Substations used as POI in the queue")
+    for r in a["by_poi"]:
+        folium.CircleMarker((r["lat"], r["lon"]), radius=6 + min(r["active_mw"], 2000) / 120, color="#050714", weight=1.5,
+                            fill=True, fill_color="#E8392D", fill_opacity=0.8,
+                            tooltip=f"{r['substation']} · {r['active_n']} active · {r['active_mw']:,.0f} MW · {r['distance_mi']} mi").add_to(pg)
+    pg.add_to(fmap)
+    ui._site_layer(site).add_to(fmap)
+    folium.LayerControl(collapsed=False).add_to(fmap)
+    st_folium(fmap, width=None, height=520, key="signal_i_map", returned_objects=[])
+    st.caption("Counties are matched by name, and POIs by substation name; projects with no county or a differently "
+               "spelled POI will not appear. Queue MW is competition for capacity, not available capacity.")
+
+    ch1, ch2 = st.columns(2)
+    with ch1:
+        if not a["tech"].empty:
+            fig = px.bar(a["tech"], x="technology", y="mw", text="projects", title="Active MW nearby by technology",
+                         labels={"technology": "", "mw": "MW"}, color_discrete_sequence=["#E8392D"])
+            fig.update_traces(texttemplate="%{text} projects", textposition="outside", cliponaxis=False)
+            fig.update_layout(height=340, margin=dict(t=50, b=10, l=10, r=10), paper_bgcolor="#FBF9F7", plot_bgcolor="#FBF9F7")
+            st.plotly_chart(fig, use_container_width=True)
+    with ch2:
+        cod = a["active"].dropna(subset=["cod"])
+        if not cod.empty:
+            cod = cod.assign(year=cod["cod"].dt.year).groupby(["year", "technology"])["mw"].sum().reset_index()
+            fig = px.bar(cod, x="year", y="mw", color="technology", title="Active nearby MW by proposed COD year",
+                         labels={"year": "", "mw": "MW"})
+            fig.update_layout(height=340, margin=dict(t=50, b=10, l=10, r=10), paper_bgcolor="#FBF9F7", plot_bgcolor="#FBF9F7")
+            st.plotly_chart(fig, use_container_width=True)
+
+    t1, t2, t3 = st.tabs(["Nearby substations as POI", "By county", "Nearby requests"])
+    with t1:
+        st.dataframe(pd.DataFrame(a["by_poi"]).drop(columns=["lat", "lon"], errors="ignore"), hide_index=True, use_container_width=True)
+    with t2:
+        st.dataframe(pd.DataFrame(a["by_county"]), hide_index=True, use_container_width=True)
+    with t3:
+        statuses = st.multiselect("Status", ["Active", "Withdrawn", "Operational", "Suspended", "Unknown"],
+                                  default=["Active"], key="signal_i_status")
+        view = a["nearby"][a["nearby"]["status"].isin(statuses)]
+        cols = ["queue_id", "project", "developer", "technology", "mw", "status", "status_raw", "county", "poi",
+                "poi_match", "utility", "queue_date", "cod", "ia_status"]
+        st.dataframe(view[cols].sort_values("mw", ascending=False), hide_index=True, use_container_width=True, height=380)
+        st.download_button("Download nearby requests (CSV)", view[cols].to_csv(index=False).encode("utf-8"),
+                           file_name="signal_I_nearby_queue.csv", mime="text/csv", key="signal_i_dl")
+    st.success("Added to the site package: rebuild the report in S to include this interconnection section.")
+
+
+def _cached_live(iso):
+    import streamlit as st
+
+    @st.cache_data(ttl=12 * 3600, show_spinner=False)
+    def _load(i):
+        return load_gridstatus_queue(i)
+    return _load(iso)
+
+
+def _cached_counties(geometry_json, radius):
+    import streamlit as st
+
+    @st.cache_data(ttl=24 * 3600, show_spinner=False)
+    def _load(g, r):
+        site = sg.make_site(json.loads(g))
+        return nearby_counties(site, r)
+    return _load(geometry_json, radius)
