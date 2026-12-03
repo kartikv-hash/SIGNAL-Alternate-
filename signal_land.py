@@ -46,6 +46,8 @@ PALETTE = ["#2F80ED", "#F2A900", "#1A7F4B", "#8E44AD", "#E67E22", "#16A085", "#C
 
 STATE_LAYERS = {
     "TX": {"url": "https://feature.geographic.texas.gov/arcgis/rest/services/Parcels/stratmap_land_parcels_48_most_recent/MapServer/0",
+           "fallbacks": ["https://feature.geographic.texas.gov/arcgis/rest/services/Parcels/stratmap25_land_parcels_48/MapServer/0",
+                         "https://feature.geographic.texas.gov/arcgis/rest/services/Parcels/stratmap24_land_parcels_48/MapServer/0"],
            "source": "TxGIO StratMap Land Parcels (county appraisal districts)",
            "map": {"apn": ["prop_id", "geo_id"], "owner": ["owner_name"], "care_of": ["name_care"],
                    "situs": ["situs_addr"], "mail": ["mail_addr"], "mail_parts": ["mail_line1", "mail_line2", "mail_city", "mail_stat", "mail_zip"],
@@ -53,6 +55,8 @@ STATE_LAYERS = {
                    "total_value": ["mkt_value"], "sale_date": ["date_acq"], "land_use": ["loc_land_use", "stat_land_use"],
                    "county": ["county"], "tax_year": ["tax_year"], "legal": ["legal_desc"]}},
     "NC": {"url": "https://services.gis.nc.gov/secure/rest/services/NC1Map_Parcels/MapServer/1",
+           "fallbacks": ["https://services.nconemap.gov/secure/rest/services/NC1Map_Parcels/MapServer/1",
+                         "https://services.gis.nc.gov/secure/rest/services/NC1Map_Parcels/FeatureServer/1"],
            "source": "NC OneMap statewide parcels (county tax records)",
            "map": {"apn": ["parno", "nparno", "altparno"], "owner": ["ownname"], "care_of": ["ownname2"],
                    "situs": ["siteadd"], "mail": ["mailadd"], "mail_parts": ["mcity", "mstate", "mzip"],
@@ -154,13 +158,48 @@ def _pick(flat, names):
 # STATEWIDE PARCEL LAYERS (TX, NC)
 # ============================================================
 
+def arcgis_query(urls, bbox, out_fields="*", geometry=True, timeout=40):
+    """Envelope query that tries several request styles, because some ArcGIS servers reject
+    POST, paging or generalisation parameters ("Requested operation is not supported")."""
+    minx, miny, maxx, maxy = bbox
+    base = {"where": "1=1", "geometry": f"{minx},{miny},{maxx},{maxy}", "geometryType": "esriGeometryEnvelope",
+            "inSR": "4326", "spatialRel": "esriSpatialRelIntersects", "outFields": out_fields,
+            "returnGeometry": "true" if geometry else "false", "outSR": "4326", "f": "json"}
+    styles = [("get", base), ("post", base),
+              ("get", {**base, "outFields": "*"}),
+              ("get", {k: v for k, v in base.items() if k != "outSR"})]
+    errors = []
+    for url in urls:
+        for method, params in styles:
+            try:
+                if method == "get":
+                    r = requests.get(url.rstrip("/") + "/query", params=params, headers=sg.HEADERS, timeout=timeout)
+                else:
+                    r = requests.post(url.rstrip("/") + "/query", data=params, headers=sg.HEADERS, timeout=timeout)
+                r.raise_for_status()
+                body = r.json()
+                if "error" in body:
+                    err = body["error"]
+                    errors.append(f"{url.split('/services/')[-1]} {method.upper()}: {err.get('message')} {err.get('details') or ''}".strip())
+                    continue
+                feats = []
+                for f in body.get("features") or []:
+                    g = sg._esri_geometry(f.get("geometry")) if geometry else None
+                    feats.append({"attributes": f.get("attributes") or {}, "geometry": g})
+                return feats, bool(body.get("exceededTransferLimit")), url
+            except Exception as exc:
+                errors.append(f"{url.split('/services/')[-1]} {method.upper()}: {str(exc)[:100]}")
+    raise RuntimeError("; ".join(errors[:3]))
+
+
 def state_parcels(site, state_code, buffer_mi=0.0):
     cfg = STATE_LAYERS[state_code]
-    feats, truncated = sg.query_layer(cfg["url"], site["bbox"], buffer_mi, out_fields="*", max_records=2000,
-                                      extra={"maxAllowableOffset": 0.00002})
+    feats, truncated, used = arcgis_query([cfg["url"]] + cfg.get("fallbacks", []), site["bbox"])
     out = []
     for f in feats:
         a = f["attributes"]
+        if not f.get("geometry") or not f["geometry"].get("parts"):
+            continue
         rings = f["geometry"]["parts"]
         rec = {k: _pick(a, v) for k, v in cfg["map"].items() if k != "mail_parts"}
         mail_parts = [str(a.get(c) or a.get(c.upper()) or "").strip() for c in cfg["map"].get("mail_parts", [])]
@@ -181,22 +220,18 @@ def nearby_benchmark(site, state_code, radius_mi=3.0, min_acres=10):
     lat, lon = site["centroid"]
     dlat = radius_mi / 69.0
     dlon = radius_mi / (69.0 * max(math.cos(math.radians(lat)), 0.1))
-    r = requests.post(cfg["url"] + "/query", data={
-        "where": "1=1", "geometry": json.dumps({"xmin": lon - dlon, "ymin": lat - dlat, "xmax": lon + dlon, "ymax": lat + dlat,
-                                                "spatialReference": {"wkid": 4326}}),
-        "geometryType": "esriGeometryEnvelope", "inSR": 4326, "spatialRel": "esriSpatialRelIntersects",
-        "outFields": fields, "returnGeometry": "false", "resultRecordCount": 2000, "f": "json"},
-        headers=sg.HEADERS, timeout=40)
-    r.raise_for_status()
+    feats, _, _ = arcgis_query([cfg["url"]] + cfg.get("fallbacks", []), (lon - dlon, lat - dlat, lon + dlon, lat + dlat),
+                               out_fields=fields, geometry=False)
     vals = []
-    for f in r.json().get("features", []):
+    for f in feats:
         a = f.get("attributes") or {}
         acres = _num(_pick(a, m["acres"]))
         land = _num(_pick(a, m["land_value"]))
         if acres and acres >= min_acres and land and land > 0:
             vals.append(land / acres)
     if len(vals) < 3:
-        raise RuntimeError(f"only {len(vals)} parcels of {min_acres}+ acres with land values nearby")
+        raise RuntimeError(f"only {len(vals)} parcels of {min_acres}+ acres with land values within {radius_mi:.0f} mi "
+                           f"({len(feats)} parcels returned)")
     s = pd.Series(vals)
     return {"median": round(float(s.median()), 0), "p25": round(float(s.quantile(0.25)), 0),
             "p75": round(float(s.quantile(0.75)), 0), "n": len(vals), "radius_mi": radius_mi, "min_acres": min_acres}
@@ -593,9 +628,13 @@ def render_signal_l(site, dd, lookup_parcel=None):
                     notes.append("The parcel layer returned its maximum number of records; very large sites may be missing parcels.")
             except Exception as exc:
                 notes.append(f"Statewide parcel layer unavailable: {str(exc)[:140]}")
-        if key and enrich and lookup_parcel is not None:
+        use_parceled = key and lookup_parcel is not None and (enrich or not parcels)
+        if has_state and not parcels and key and not enrich:
+            notes.append("The statewide layer returned no parcels, so Parceled was used instead.")
+        if use_parceled:
             bar = st.progress(0.0, text="Checking parcels with Parceled…")
-            precs, errs, n_checked = parceled_parcels(site, lookup_parcel, key, n_pts, progress=lambda f: bar.progress(f))
+            precs, errs, n_checked = parceled_parcels(site, lookup_parcel, key, n_pts if enrich else 8,
+                                                      progress=lambda f: bar.progress(f))
             bar.empty()
             source.append(f"Parceled ({n_checked} check points)")
             if errs:
@@ -648,7 +687,9 @@ def render_signal_l(site, dd, lookup_parcel=None):
     for n in res["notes"]:
         st.caption(f"Note: {n}")
     if not parcels:
-        st.warning("No parcels were returned for this site. Check the Parceled key and credits, or try more check points.")
+        st.warning("No parcels were returned for this site."
+                   + ("" if key else " The statewide parcel service did not answer and no PARCELED_API_KEY is set, so there "
+                      "was no second source. Try again in a few minutes, or add the Parceled key in Streamlit Secrets."))
         return
 
     # ---------- land cost ----------
