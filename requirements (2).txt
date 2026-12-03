@@ -1,0 +1,15 @@
+streamlit
+pandas
+numpy
+plotly
+requests
+folium
+streamlit-folium
+pydeck
+fpdf2
+openpyxl
+xlrd
+pdfplumber
+shapely
+reportlab
+matplotlib
