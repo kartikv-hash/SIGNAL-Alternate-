@@ -589,3 +589,54 @@ def _cached_counties(geometry_json, radius):
         site = sg.make_site(json.loads(g))
         return nearby_counties(site, r)
     return _load(geometry_json, radius)
+
+
+# ============================================================
+# ERCOTQueue.com map (Texas)
+# ============================================================
+
+ERCOTQUEUE_URL = "https://www.ercotqueue.com/"
+
+
+def ercotqueue_embeddable(url=ERCOTQUEUE_URL):
+    """True if the site's headers allow it inside an iframe, False if blocked, None if unknown."""
+    try:
+        import requests
+        r = requests.get(url, headers=sg.HEADERS, timeout=10, allow_redirects=True)
+        xfo = r.headers.get("X-Frame-Options", "").lower()
+        csp = r.headers.get("Content-Security-Policy", "").lower()
+        if xfo in ("deny", "sameorigin"):
+            return False
+        if "frame-ancestors" in csp:
+            fa = csp.split("frame-ancestors", 1)[1].split(";", 1)[0]
+            if "*" not in fa and "streamlit" not in fa:
+                return False
+        return True
+    except Exception:
+        return None
+
+
+def render_ercotqueue_map(site=None):
+    """Embed the ERCOTQueue.com interactive queue map, with a link-out fallback."""
+    import streamlit as st
+
+    @st.cache_data(ttl=24 * 3600, show_spinner=False)
+    def _check():
+        return ercotqueue_embeddable()
+
+    st.markdown("#### ERCOT queue map (ERCOTQueue.com)")
+    st.caption("Independent public research site tracking the ERCOT generation interconnection queue from application "
+               "to operation, with project pages, developer track records and monthly changes.")
+    if site:
+        lat, lon = site["centroid"]
+        st.caption(f"Your site is at {lat:.5f}, {lon:.5f}. Search or pan to it on the map; the site does not publish "
+                   "a way to open the map at a given location.")
+    allowed = _check()
+    if allowed is False:
+        st.info("ERCOTQueue.com does not allow its map to be embedded inside other apps, so it opens in a new tab.")
+    else:
+        try:
+            st.components.v1.iframe(ERCOTQUEUE_URL, height=760, scrolling=True)
+        except Exception:
+            st.info("The map could not be embedded here; open it in a new tab.")
+    st.link_button("Open ERCOTQueue.com in a new tab", ERCOTQUEUE_URL, use_container_width=False)
