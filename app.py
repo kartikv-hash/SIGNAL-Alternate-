@@ -2689,154 +2689,18 @@ def fit_map_view(latitudes, longitudes, width=1350, height=700, zoom_padding=0.4
 
 
 if selected_signal == "A":
-    st.markdown(
-        '<div class="section-title">A — Alternatives & Competitor Landscape</div>',
-        unsafe_allow_html=True,
-    )
-    st.markdown(
-        "Compare mapped existing and proposed renewable assets around a candidate site, "
-        "and review alternative assets by technology, location and reported capacity."
-    )
-    st.caption(
-        f"Current technology selection: {technology_choice}. Counts below represent source records; "
-        "one development project can have multiple generator records."
-    )
-
-    alt_count = len(filtered)
-    alt_capacity = pd.to_numeric(filtered["nameplate_capacity_mw"], errors="coerce").sum(min_count=1)
-    alt_bess_energy = pd.to_numeric(filtered["energy_capacity_mwh"], errors="coerce").sum(min_count=1)
-    alt_k1, alt_k2, alt_k3 = st.columns(3)
-    alt_k1.metric("Matching asset records", f"{alt_count:,}")
-    alt_k2.metric(
-        "Reported nameplate capacity",
-        f"{alt_capacity:,.0f} MW" if pd.notna(alt_capacity) else "Not reported",
-    )
-    alt_k3.metric(
-        "Reported BESS energy capacity",
-        f"{alt_bess_energy:,.0f} MWh" if pd.notna(alt_bess_energy) else "Not reported",
-    )
-
-    st.markdown("### Renewable asset map")
-    st.caption(
-        "Use the technology selector above the workspace to view all technologies or focus on Solar, Wind or BESS. "
-        "The transmission network is available in G — Grid & Nodal Positioning Insights."
-    )
-
-    if transmission_load_errors:
-        with st.expander("Transmission / grid file loading errors", expanded=False):
-            for message in transmission_load_errors:
-                st.warning(message)
-
-    # Sanitize asset coordinates and keep this map independent of grid features.
-    map_data = filtered.dropna(subset=["latitude", "longitude"]).copy()
-    map_data["latitude"] = pd.to_numeric(map_data["latitude"], errors="coerce")
-    map_data["longitude"] = pd.to_numeric(map_data["longitude"], errors="coerce")
-    map_data = map_data[
-        map_data["latitude"].between(-90, 90)
-        & map_data["longitude"].between(-180, 180)
-    ]
-
-    selected_site_lat = st.session_state.get("sel_lat")
-    selected_site_lon = st.session_state.get("sel_lon")
-    if selected_site_lat is not None and selected_site_lon is not None and not map_data.empty:
-        # Great-circle distance is appropriate for shortlist screening, not surveying.
-        lat1 = np.radians(float(selected_site_lat))
-        lon1 = np.radians(float(selected_site_lon))
-        lat2 = np.radians(map_data["latitude"].astype(float).to_numpy())
-        lon2 = np.radians(map_data["longitude"].astype(float).to_numpy())
-        dlat = lat2 - lat1
-        dlon = lon2 - lon1
-        haversine = np.sin(dlat / 2) ** 2 + np.cos(lat1) * np.cos(lat2) * np.sin(dlon / 2) ** 2
-        map_data["Distance from selected site (mi)"] = 3958.8 * 2 * np.arcsin(np.sqrt(np.clip(haversine, 0, 1)))
-        radius_mi = st.select_slider(
-            "Nearby asset search radius",
-            options=[10, 25, 50, 100, 200],
-            value=50,
-            format_func=lambda value: f"{value} miles",
-            key="signal_alternatives_radius",
+    from signal_alternatives import render_signal_a
+    from signal_site_ui import get_active_site as _a_active_site
+    try:
+        render_signal_a(
+            _a_active_site(),
+            get_due_diligence(),
+            assets=assets if source_label != "No asset dataset loaded" else None,
+            eia_loader=lambda: load_eia_assets()[0],
+            asset_source=source_label,
         )
-        nearby_assets = map_data[map_data["Distance from selected site (mi)"] <= radius_mi].copy()
-        nearby_assets = nearby_assets.sort_values("Distance from selected site (mi)").head(100)
-        st.markdown("### Nearby assets for comparison")
-        st.caption(
-            f"Selected SiteIQ point: {float(selected_site_lat):.5f}, {float(selected_site_lon):.5f}. "
-            "Distances are straight-line estimates and do not represent electrical distance or interconnection feasibility."
-        )
-        if nearby_assets.empty:
-            st.info(f"No matching asset records with valid coordinates were found within {radius_mi} miles.")
-        else:
-            nearby_cols = [
-                col for col in [
-                    "plant_name", "technology_display", "state", "county", "entity_name",
-                    "nameplate_capacity_mw", "energy_capacity_mwh", "status",
-                    "Distance from selected site (mi)",
-                ] if col in nearby_assets.columns
-            ]
-            nearby_display = nearby_assets[nearby_cols].rename(columns={
-                "plant_name": "Asset", "technology_display": "Technology", "state": "State",
-                "county": "County", "entity_name": "Owner / entity",
-                "nameplate_capacity_mw": "Capacity (MW)", "energy_capacity_mwh": "Energy (MWh)",
-                "status": "Status",
-            })
-            st.dataframe(nearby_display, use_container_width=True, hide_index=True, height=300)
-    else:
-        st.info("Select a candidate point in S | Site Intelligence to see nearby alternative and competing asset records.")
-
-    if not map_data.empty:
-        asset_center, asset_zoom = fit_map_view(
-            map_data["latitude"].tolist(), map_data["longitude"].tolist(),
-            height=560, zoom_padding=0.55,
-        )
-        map_kwargs = dict(
-            data_frame=map_data,
-            lat="latitude",
-            lon="longitude",
-            color="technology_display",
-            color_discrete_map=TECH_COLORS,
-            hover_name="plant_name",
-            hover_data={
-                "state": True,
-                "county": True,
-                "plant_code": True,
-                "generator_id": True,
-                "nameplate_capacity_mw": ":,.2f",
-                "status": True,
-                "latitude": False,
-                "longitude": False,
-            },
-            center=asset_center,
-            zoom=asset_zoom,
-            height=560,
-            labels={
-                "technology_display": "Technology",
-                "plant_code": "Plant code",
-                "generator_id": "Generator ID",
-                "nameplate_capacity_mw": "Capacity (MW)",
-                "status": "Status",
-            },
-        )
-        if USE_MAPLIBRE_API:
-            fig_assets = px.scatter_map(map_style="open-street-map", **map_kwargs)
-        else:
-            fig_assets = px.scatter_mapbox(mapbox_style="open-street-map", **map_kwargs)
-
-        fig_assets.update_layout(
-            **{MAP_LAYOUT_KEY: dict(
-                style="open-street-map", center=asset_center, zoom=asset_zoom,
-            )},
-            font=dict(family=FONT, size=13, color=BLACK),
-            paper_bgcolor=BG,
-            margin=dict(t=10, b=10, l=10, r=10),
-            legend=dict(
-                title=dict(text="Technology"),
-                font=dict(family=FONT, size=12, color=BLACK),
-                bgcolor="rgba(251,249,247,0.94)",
-                x=0.015, y=0.985, xanchor="left", yanchor="top",
-            ),
-        )
-        st.plotly_chart(fig_assets, use_container_width=True, key="renewable_assets_map")
-    else:
-        st.info("No renewable assets with valid coordinates match the current technology filter.")
+    except Exception as _a_exc:
+        st.error(f"Competitor analysis could not run: {_a_exc}")
 
 
 # ============================================================
