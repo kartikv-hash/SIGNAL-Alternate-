@@ -3463,19 +3463,27 @@ if selected_signal == "G":
 if selected_signal == "I":
     st.markdown('<div class="section-title">I | Interconnection Opportunities</div>', unsafe_allow_html=True)
     st.markdown(
-        "Explore interconnection queue activity and points of interconnection across major U.S. ISO/RTO markets. "
-        "Select a market below to open its available map and review queue records."
+        "Interconnection queue activity around the site selected in S: how much capacity is already requested in "
+        "nearby counties and at nearby substations, how often requests withdraw, and what is planned to come online."
     )
+    from signal_interconnection import render_signal_i
+    from signal_site_ui import get_active_site
+    render_signal_i(get_active_site(), get_due_diligence())
 
-    _site_for_interconnection = st.session_state.get("site_data")
-    if _site_for_interconnection:
-        _ic1, _ic2, _ic3 = st.columns(3)
-        _ic1.metric("Screened transmission distance", f"{_site_for_interconnection.get('nearest_trans_dist_mi', 'Not available')} mi")
-        _ic2.metric("Screened substation distance", f"{_site_for_interconnection.get('nearest_sub_dist_mi', 'Not available')} mi")
-        _ic3.metric("SiteIQ market label", str(_site_for_interconnection.get('wholesale_market', 'Not available')))
-        st.caption("Distances are straight-line from the site boundary to HIFLD-mapped lines and substations (see S). They are not a utility-confirmed POI, a queue position, or a statement of available capacity.")
-    else:
-        st.info("Select a location in S | Site Intelligence to display its current screening context here.")
+    st.markdown('<div class="section-title">Market-specific interconnection tools</div>', unsafe_allow_html=True)
+    st.caption("POI heatmaps, ERCOT planned capacity, Duke DEC / DEP study tools and cluster-study analysis.")
+    # Default the market to the one serving the active site (only until the user picks another).
+    _i_dd = get_due_diligence()
+    _i_state = ((_i_dd or {}).get("location") or {}).get("state_code")
+    _i_default = {"TX": "ERCOT", "NC": "DEC | Duke Energy Carolinas", "SC": "DEC | Duke Energy Carolinas",
+                  "CA": "CAISO", "NY": "NYISO", "PA": "PJM", "NJ": "PJM", "MD": "PJM", "VA": "PJM", "OH": "PJM",
+                  "WV": "PJM", "DE": "PJM", "KS": "SPP", "OK": "SPP", "NE": "SPP", "MN": "MISO", "IA": "MISO",
+                  "WI": "MISO", "IN": "MISO", "MI": "MISO", "LA": "MISO", "AR": "MISO", "MS": "MISO",
+                  "ME": "ISO New England", "NH": "ISO New England", "VT": "ISO New England", "MA": "ISO New England",
+                  "RI": "ISO New England", "CT": "ISO New England"}.get(_i_state)
+    if _i_default and st.session_state.get("signal_i_market_for_state") != _i_state:
+        st.session_state["signal_selected_iso"] = _i_default
+        st.session_state["signal_i_market_for_state"] = _i_state
 
     _iso_rto_options = [
         "ERCOT", "MISO", "PJM", "SPP", "CAISO", "NYISO", "ISO New England",
@@ -3484,11 +3492,11 @@ if selected_signal == "I":
     if st.session_state.get("signal_selected_iso") == "ISO-NE":
         st.session_state["signal_selected_iso"] = "ISO New England"
 
+    if st.session_state.get("signal_selected_iso") not in _iso_rto_options:
+        st.session_state["signal_selected_iso"] = "MISO"
     selected_iso = st.selectbox(
         "Select market / utility",
         _iso_rto_options,
-        index=_iso_rto_options.index(st.session_state.get("signal_selected_iso", "MISO"))
-        if st.session_state.get("signal_selected_iso", "MISO") in _iso_rto_options else 1,
         key="signal_selected_iso",
         help="Choose an ISO/RTO, or select DEC / DEP to open Duke Energy's utility specific POI heatmap.",
     )
