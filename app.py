@@ -6347,29 +6347,14 @@ traceability. Do not invent missing engineering values.
 # SIGNAL N — NEIGHBORHOOD & COMMUNITY SENTIMENTS
 # ============================================================
 if selected_signal == "N":
-    st.markdown('<div class="section-title">N — Neighborhood & Community Sentiments</div>', unsafe_allow_html=True)
-    st.markdown(
-        "Review community and permitting evidence that could affect development risk: zoning, permit status, "
-        "public hearings, documented objections, local ordinances and environmental-review records."
-    )
+    from signal_community import render_signal_n
+    from signal_site_ui import get_active_site as _n_active_site
+    try:
+        render_signal_n(_n_active_site(), get_due_diligence())
+    except Exception as _n_exc:
+        st.error(f"Community sentiment analysis could not run: {_n_exc}")
 
-    _site_for_community = st.session_state.get("site_data")
-    if _site_for_community:
-        st.markdown("### Site screening indicators from S")
-        st.warning(
-            "Permit count, species and flood fields come from the S due diligence (public GIS data). Community sentiment is not measured; "
-            "use source-backed records below for diligence."
-        )
-        _n1, _n2, _n3, _n4 = st.columns(4)
-        _n1.metric("Community indicator", str(_site_for_community.get("community_sentiment", "Not available")))
-        _n2.metric("Estimated permit count", str(_site_for_community.get("permits_needed", "Not available")))
-        _n3.metric("Species screening", str(_site_for_community.get("species_concerns", "Not available")))
-        _n4.metric("Flood-zone label", str(_site_for_community.get("flood_zone", "Not available")))
-        _community_flood_source = (_site_for_community.get("provenance") or {}).get("Flood zone")
-        if _community_flood_source:
-            st.caption(f"Flood-zone source: {_community_flood_source}")
-
-    st.markdown("### Public permits, zoning and community records")
+    st.markdown("### Your own permit, hearing and community records")
     st.caption("Upload public records or a maintained diligence tracker. Keep the original source and date fields in the file so findings can be traced.")
     community_upload = st.file_uploader(
         "Upload permit / zoning / hearing / community records (CSV or Excel)",
