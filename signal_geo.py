@@ -292,7 +292,7 @@ def _esri_geometry(geom):
     return None
 
 
-def query_layer(url, bbox, radius_mi=0.0, where="1=1", out_fields="*", max_records=1000, timeout=25):
+def query_layer(url, bbox, radius_mi=0.0, where="1=1", out_fields="*", max_records=1000, timeout=25, extra=None):
     """Query an ArcGIS layer for features in the site bbox expanded by radius."""
     minx, miny, maxx, maxy = bbox
     mid_lat = (miny + maxy) / 2
@@ -314,6 +314,7 @@ def query_layer(url, bbox, radius_mi=0.0, where="1=1", out_fields="*", max_recor
         "resultRecordCount": max_records,
         "f": "json",
     }
+    params.update(extra or {})
     response = requests.post(url.rstrip("/") + "/query", data=params, headers=HEADERS, timeout=timeout)
     response.raise_for_status()
     body = response.json()
