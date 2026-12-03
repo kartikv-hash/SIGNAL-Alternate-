@@ -2107,6 +2107,11 @@ with st.sidebar:
 source_label = ""
 source_url = ""
 
+
+class _NoAssetData(Exception):
+    """Signals an intentionally empty asset register (the app keeps running)."""
+
+
 try:
     if data_mode == "Repository CSV":
         assets = load_repository_csv()
@@ -2115,10 +2120,12 @@ try:
     elif data_mode == "Upload a file":
         if uploaded_file is None:
             st.info(
-                "Select 'Upload a file' and upload your CSV or Excel workbook "
-                "using the sidebar."
+                "Upload your CSV or Excel asset register in the sidebar. "
+                "S, I, G, N and L work without it; A needs it for the competitor map."
             )
-            st.stop()
+            assets = standardize_assets(pd.DataFrame(), source_name="No asset dataset loaded")
+            source_label = "No asset dataset loaded"
+            raise _NoAssetData()
 
         assets = load_uploaded_file(uploaded_file)
         source_label = f"User-uploaded dataset: {uploaded_file.name}"
@@ -2129,24 +2136,26 @@ try:
 
         source_label = "EIA-860M monthly generator inventory"
 
+except _NoAssetData:
+    pass
+
 except FileNotFoundError:
-    st.error(
-        "renewable_asset_register.csv was not found in the repository root. "
-        "Add it to GitHub or choose Upload a file in the sidebar."
+    # Missing asset register no longer blocks the platform; only A needs it.
+    st.warning(
+        "renewable_asset_register.csv is not in the repository, so the A tab has no competitor data. "
+        "S, I, G, N and L still work. Add the CSV to GitHub, upload a file, or choose EIA live inventory in the sidebar."
     )
-    st.stop()
+    assets = standardize_assets(pd.DataFrame(), source_name="No asset dataset loaded")
+    source_label = "No asset dataset loaded"
 
 except Exception as exc:
-    st.error("The selected dataset could not be loaded.")
-    st.code(f"{type(exc).__name__}: {exc}")
-
-    st.markdown(f"[Open the official EIA data page]({EIA_PAGE})")
-
-    st.info(
-        "Use Repository CSV or Upload a file to continue without the live "
-        "EIA download."
+    st.warning(
+        f"The selected asset dataset could not be loaded ({type(exc).__name__}: {str(exc)[:200]}). "
+        "S, I, G, N and L still work; use Repository CSV or Upload a file for the A tab."
     )
-    st.stop()
+    st.markdown(f"[Open the official EIA data page]({EIA_PAGE})")
+    assets = standardize_assets(pd.DataFrame(), source_name="No asset dataset loaded")
+    source_label = "No asset dataset loaded"
 
 
 # Load repository transmission/grid files automatically. Uploads are additive.
