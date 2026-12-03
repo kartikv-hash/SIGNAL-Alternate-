@@ -77,7 +77,7 @@ ALIASES = {
     "status": ["status", "q_status", "queue status", "project status"],
     "queue_date": ["queue date", "q_date", "date of request", "request date", "application date"],
     "cod": ["proposed completion date", "prop_date", "proposed cod", "projected cod", "in-service date", "commercial operation date"],
-    "ia_status": ["ia_status_clean", "ia status", "interconnection agreement status", "ia signed", "study phase", "study status"],
+    "ia_status": ["ia status", "ia_status_clean", "ia status", "interconnection agreement status", "ia signed", "study phase", "study status"],
 }
 
 
@@ -226,6 +226,104 @@ def load_gridstatus_queue(iso):
         raise RuntimeError(f"gridstatus has no {iso} class in this version.")
     raw = cls().get_interconnection_queue()
     return normalize_queue(raw, f"{iso} interconnection queue (live, via gridstatus)")
+
+
+ERCOT_GIS_RTID = 15933
+ERCOT_DOC_LIST = "https://www.ercot.com/misapp/servlets/IceDocListJsonWS"
+ERCOT_DOWNLOAD = "https://www.ercot.com/misdownload/servlets/mirDownload"
+ERCOT_FUEL = {"SOL": "Solar", "WIN": "Wind", "GAS": "Gas", "NUC": "Nuclear", "COA": "Coal", "HYD": "Hydro",
+              "BIO": "Biomass", "GEO": "Geothermal", "OTH": "Other", "PET": "Petroleum"}
+ERCOT_TECH = {"PV": "Photovoltaic", "WT": "Wind turbine", "BA": "Battery storage", "CC": "Combined cycle",
+              "GT": "Combustion turbine", "CE": "Internal combustion engine", "ST": "Steam turbine",
+              "HY": "Hydro", "OT": "Other"}
+
+
+def ercot_gis_documents():
+    import time
+    import requests
+    r = requests.get(ERCOT_DOC_LIST, params={"reportTypeId": ERCOT_GIS_RTID, "_": int(time.time() * 1000)},
+                     headers=sg.HEADERS, timeout=30)
+    r.raise_for_status()
+    docs = ((r.json().get("ListDocsByRptTypeRes") or {}).get("DocumentList")) or []
+    out = []
+    for d in docs:
+        doc = d.get("Document", d)
+        name = str(doc.get("ConstructedName", ""))
+        if "gis_report" in name.lower() or "gis" in name.lower():
+            out.append({"id": doc.get("DocID"), "name": name, "published": str(doc.get("PublishDate", ""))})
+    if not out:
+        raise RuntimeError("ERCOT did not list any GIS report documents.")
+    return sorted(out, key=lambda d: d["published"], reverse=True)
+
+
+def _read_gis_workbook(content):
+    import zipfile
+    try:
+        xls = pd.ExcelFile(io.BytesIO(content))
+    except Exception:
+        with zipfile.ZipFile(io.BytesIO(content)) as z:
+            inner = next(n for n in z.namelist() if n.lower().endswith((".xlsx", ".xls")))
+            xls = pd.ExcelFile(io.BytesIO(z.read(inner)))
+    sheet = next((s for s in xls.sheet_names if "large gen" in s.lower()), None) or \
+        next(s for s in xls.sheet_names if "project details" in s.lower())
+    raw = pd.read_excel(xls, sheet_name=sheet, header=None)
+    hdr = next(i for i in range(min(80, len(raw)))
+               if {"inr", "projectname"} <= {_key(v) for v in raw.iloc[i].tolist() if pd.notna(v)})
+    df = raw.iloc[hdr + 1:].copy()
+    df.columns = [str(c).strip() for c in raw.iloc[hdr].tolist()]
+    df = df[df["INR"].astype(str).str.match(r"^\d{2}INR\d{3,5}", na=False)]
+    return df, sheet
+
+
+def load_ercot_gis_queue():
+    """ERCOT Generator Interconnection Status report, straight from ERCOT's public MIS (no API key)."""
+    import requests
+    doc = ercot_gis_documents()[0]
+    r = requests.get(ERCOT_DOWNLOAD, params={"doclookupId": doc["id"]}, headers=sg.HEADERS, timeout=60)
+    r.raise_for_status()
+    df, sheet = _read_gis_workbook(r.content)
+    col = lambda *names: _pick(df, names)
+    fuel = df[col("Fuel")].astype(str).str.strip().str.upper() if col("Fuel") else pd.Series("", index=df.index)
+    tech = df[col("Technology")].astype(str).str.strip().str.upper() if col("Technology") else pd.Series("", index=df.index)
+    gen_type = [("Storage" if t == "BA" else ERCOT_FUEL.get(f, f)) + " - " + ERCOT_TECH.get(t, t) for f, t in zip(fuel, tech)]
+    sync = pd.to_datetime(df[col("Approved for Synchronization")], errors="coerce") if col("Approved for Synchronization") else None
+    ia = pd.to_datetime(df[col("IA Signed")], errors="coerce") if col("IA Signed") else None
+    phase = df[col("GIM Study Phase")].astype(str) if col("GIM Study Phase") else pd.Series("", index=df.index)
+    status = ["Operational" if (sync is not None and pd.notna(x)) else "Active" for x in (sync if sync is not None else [None] * len(df))]
+    ia_txt = [("IA signed " + x.strftime("%Y-%m-%d")) if (ia is not None and pd.notna(x)) else p
+              for x, p in zip(ia if ia is not None else [None] * len(df), phase)]
+    shaped = pd.DataFrame({
+        "Queue ID": df["INR"], "Project Name": df[col("Project Name")],
+        "Interconnecting Entity": df[col("Interconnecting Entity")] if col("Interconnecting Entity") else "",
+        "County": df[col("County")] if col("County") else "", "State": "TX",
+        "Interconnection Location": df[col("POI Location")] if col("POI Location") else "",
+        "Generation Type": gen_type,
+        "Capacity (MW)": df[col("Capacity (MW)", "Capacity MW")] if col("Capacity (MW)", "Capacity MW") else None,
+        "Status": status,
+        "Queue Date": df[col("Screening Study Started")] if col("Screening Study Started") else None,
+        "Proposed Completion Date": df[col("Projected COD")] if col("Projected COD") else None,
+        "IA Status": ia_txt,
+        "CDR Zone": df[col("CDR Reporting Zone")] if col("CDR Reporting Zone") else "",
+    })
+    q = normalize_queue(shaped, f"ERCOT GIS report ({doc['name']}, published {doc['published'][:10]})")
+    q["cdr_zone"] = shaped["CDR Zone"].astype(str).values
+    q.attrs["source"] = f"ERCOT Generator Interconnection Status report, published {doc['published'][:10]}"
+    return q
+
+
+def texas_counties():
+    """All 254 Texas county outlines (simplified) from Census TIGERweb, as GeoJSON."""
+    import requests
+    r = requests.get(TIGER_COUNTIES + "/query", params={
+        "where": "STATE='48'", "outFields": "NAME,BASENAME,GEOID", "returnGeometry": "true",
+        "outSR": 4326, "maxAllowableOffset": 0.01, "f": "geojson"}, headers=sg.HEADERS, timeout=60)
+    r.raise_for_status()
+    gj = r.json()
+    for f in gj.get("features", []):
+        props = f.get("properties") or {}
+        props["key"] = _county_name_key(props.get("BASENAME") or props.get("NAME"))
+        f["id"] = props.get("GEOID")
+    return gj
 
 
 def repository_queue_files(root=None):
@@ -469,7 +567,7 @@ def render_signal_i(site, dd):
                         except Exception:
                             pass
                     queue = _cached_live(iso)
-                    source = f"{iso} interconnection queue (live via gridstatus, {datetime.now():%Y-%m-%d})"
+                    source = queue.attrs.get("source") or f"{iso} interconnection queue (live via gridstatus, {datetime.now():%Y-%m-%d})"
                 elif source_choice.startswith("Repository file: "):
                     path = next(p for p in repo_files if p.name == source_choice.split(": ", 1)[1])
                     queue = normalize_queue(read_queue_file(path.name, path.read_bytes()), path.name)
@@ -579,8 +677,18 @@ def _cached_live(iso):
 
     @st.cache_data(ttl=12 * 3600, show_spinner=False)
     def _load(i):
-        return load_gridstatus_queue(i)
+        # ERCOT comes straight from ERCOT's public MIS; other ISOs use gridstatus.
+        return load_ercot_gis_queue() if i == "ERCOT" else load_gridstatus_queue(i)
     return _load(iso)
+
+
+def _cached_texas_counties():
+    import streamlit as st
+
+    @st.cache_data(ttl=30 * 24 * 3600, show_spinner=False)
+    def _load():
+        return texas_counties()
+    return _load()
 
 
 def _cached_counties(geometry_json, radius):
@@ -646,49 +754,98 @@ def render_ercotqueue_map(site=None):
 
 
 def render_ercot_queue_overview(site=None, dd=None):
-    """Live ERCOT interconnection queue (ERCOT GIS report via gridstatus), with the site's county highlighted."""
+    """ERCOT queue map and analysis (ERCOT GIS report), in the spirit of ERCOTQueue.com."""
     import plotly.express as px
+    import plotly.graph_objects as go
     import streamlit as st
 
-    st.markdown("#### ERCOT interconnection queue (live)")
-    st.caption("ERCOT's monthly Generator Interconnection Status (GIS) report, loaded live through gridstatus.")
+    st.markdown("#### ERCOT interconnection queue map")
     try:
-        with st.spinner("Loading the ERCOT interconnection queue…"):
+        with st.spinner("Loading ERCOT's latest Generator Interconnection Status report…"):
             q = _cached_live("ERCOT")
     except Exception as exc:
-        st.warning(f"The live ERCOT queue could not be loaded right now ({str(exc)[:160]}). "
-                   "Retry later, or upload a queue file below.")
+        st.warning(f"ERCOT's GIS report could not be loaded right now ({str(exc)[:160]}). Retry in a few minutes.")
         return
-    site_county = ""
-    if dd:
-        site_county = _county_name_key(((dd.get("location") or {}).get("county")) or "")
+    st.caption(q.attrs.get("source", "ERCOT GIS report") + ". Projects are mapped by county, as ERCOT does not publish project coordinates.")
+    site_county = _county_name_key(((dd or {}).get("location") or {}).get("county") or "")
 
-    f1, f2, f3 = st.columns([1.2, 1.4, 1])
+    f1, f2, f3 = st.columns([1.1, 1.6, 1.1])
     with f1:
-        statuses = st.multiselect("Status", sorted(q["status"].unique()), default=["Active"] if "Active" in set(q["status"]) else None,
-                                  key="signal_ercot_live_status")
+        statuses = st.multiselect("Status", ["Active", "Operational"], default=["Active"], key="signal_ercot_live_status",
+                                  help="Active = in the queue. Operational = approved for synchronization.")
     with f2:
-        techs = st.multiselect("Technology", sorted(q["technology"].unique()), key="signal_ercot_live_tech",
-                               placeholder="All technologies")
+        tech_opts = sorted(q["technology"].unique())
+        techs = st.multiselect("Technology", tech_opts, key="signal_ercot_live_tech", placeholder="All technologies")
     with f3:
-        only_county = st.toggle("Only the site's county", value=False, key="signal_ercot_live_county",
-                                disabled=not site_county)
-    view = q.copy()
-    if statuses:
-        view = view[view["status"].isin(statuses)]
+        metric = st.selectbox("Shade counties by", ["Capacity (MW)", "Number of requests"], key="signal_ercot_live_metric")
+    view = q[q["status"].isin(statuses)] if statuses else q
     if techs:
         view = view[view["technology"].isin(techs)]
-    if only_county and site_county:
-        view = view[view["county_keys"].map(lambda ks: site_county in ks)]
 
-    k = st.columns(4)
+    # Explode multi-county projects so each county gets the request.
+    ex = view.explode("county_keys").dropna(subset=["county_keys"])
+    by_cty = ex.groupby("county_keys").agg(requests=("queue_id", "count"), mw=("mw", "sum")).reset_index()
+    tech_split = ex.pivot_table(index="county_keys", columns="technology", values="mw", aggfunc="sum", fill_value=0)
+
+    try:
+        gj = _cached_texas_counties()
+    except Exception as exc:
+        gj = None
+        st.warning(f"Texas county outlines could not be loaded ({str(exc)[:120]}); showing charts only.")
+    if gj:
+        key_to_geoid = {f["properties"]["key"]: f["id"] for f in gj["features"]}
+        name_of = {f["properties"]["key"]: f["properties"].get("BASENAME") or f["properties"].get("NAME") for f in gj["features"]}
+        mapped = by_cty[by_cty["county_keys"].isin(key_to_geoid)].copy()
+        all_keys = pd.DataFrame({"county_keys": list(key_to_geoid)})
+        mapped = all_keys.merge(mapped, on="county_keys", how="left").fillna({"requests": 0, "mw": 0})
+        mapped["geoid"] = mapped["county_keys"].map(key_to_geoid)
+        mapped["county"] = mapped["county_keys"].map(name_of)
+
+        def mix(k):
+            if k not in tech_split.index:
+                return "No requests in view"
+            row = tech_split.loc[k]
+            row = row[row > 0].sort_values(ascending=False)
+            return "<br>".join(f"{t}: {v:,.0f} MW" for t, v in row.items()) or "No MW reported"
+        mapped["mix"] = mapped["county_keys"].map(mix)
+        value_col = "mw" if metric.startswith("Capacity") else "requests"
+        center = {"lat": 31.0, "lon": -99.3}
+        fig = go.Figure(go.Choroplethmap(
+            geojson=gj, locations=mapped["geoid"], z=mapped[value_col], featureidkey="id",
+            colorscale=[[0, "#FBF3F1"], [0.15, "#F7C3BB"], [0.4, "#EE7B6C"], [0.7, "#D93429"], [1, "#7A0F0A"]],
+            marker_line_width=0.4, marker_line_color="#B9AEA8", marker_opacity=0.82,
+            colorbar=dict(title="MW" if value_col == "mw" else "Requests", thickness=12),
+            customdata=mapped[["county", "requests", "mw", "mix"]].values,
+            hovertemplate="<b>%{customdata[0]} County</b><br>%{customdata[1]:.0f} requests · %{customdata[2]:,.0f} MW"
+                          "<br>%{customdata[3]}<extra></extra>",
+        )) if hasattr(go, "Choroplethmap") else go.Figure(go.Choroplethmapbox(
+            geojson=gj, locations=mapped["geoid"], z=mapped[value_col], featureidkey="id",
+            colorscale="Reds", marker_line_width=0.4, marker_opacity=0.82,
+            customdata=mapped[["county", "requests", "mw", "mix"]].values,
+            hovertemplate="<b>%{customdata[0]} County</b><br>%{customdata[1]:.0f} requests · %{customdata[2]:,.0f} MW<extra></extra>"))
+        if site:
+            lat, lon = site["centroid"]
+            marker_cls = go.Scattermap if hasattr(go, "Scattermap") else go.Scattermapbox
+            fig.add_trace(marker_cls(lat=[lat], lon=[lon], mode="markers+text", text=[site["name"]],
+                                     textposition="top right", marker=dict(size=14, color="#050714"),
+                                     name="Your site", hovertemplate=f"<b>{site['name']}</b><extra></extra>"))
+            center = {"lat": lat, "lon": lon}
+        layout_key = "map" if hasattr(go, "Choroplethmap") else "mapbox"
+        fig.update_layout(**{layout_key: dict(style="carto-positron", center=center, zoom=6 if site else 4.6)},
+                          height=620, margin=dict(t=0, b=0, l=0, r=0), showlegend=False, paper_bgcolor="#FBF9F7")
+        st.plotly_chart(fig, use_container_width=True, key="signal_ercot_queue_map")
+
+    k = st.columns(5)
     k[0].metric("Requests in view", f"{len(view):,}")
     k[1].metric("Capacity in view", f"{view['mw'].sum() / 1000:,.1f} GW")
+    k[2].metric("Storage", f"{view[view['technology'].str.contains('Storage', na=False)]['mw'].sum() / 1000:,.1f} GW")
     if site_county:
-        cty = view[view["county_keys"].map(lambda ks: site_county in ks)]
-        k[2].metric("In the site's county", f"{len(cty):,}", f"{cty['mw'].sum():,.0f} MW", delta_color="off")
-    storage = view[view["technology"].str.contains("Storage", na=False)]
-    k[3].metric("Includes storage", f"{storage['mw'].sum() / 1000:,.1f} GW")
+        row = by_cty[by_cty["county_keys"] == site_county]
+        n = int(row["requests"].iloc[0]) if len(row) else 0
+        mw = float(row["mw"].iloc[0]) if len(row) else 0.0
+        rank = int((by_cty["mw"] > mw).sum() + 1) if len(row) else None
+        k[3].metric("Site's county", f"{n} requests", f"{mw:,.0f} MW", delta_color="off")
+        k[4].metric("County rank by MW", f"#{rank} of {len(by_cty)}" if rank else "No requests")
 
     c1, c2 = st.columns(2)
     with c1:
@@ -706,17 +863,19 @@ def render_ercot_queue_overview(site=None, dd=None):
                          labels={"year": "", "mw": "MW", "technology": ""})
             fig.update_layout(height=320, margin=dict(t=50, b=10, l=10, r=10), paper_bgcolor="#FBF9F7", plot_bgcolor="#FBF9F7")
             st.plotly_chart(fig, use_container_width=True)
-    counties = view.assign(county_label=view["county"].str.title()).groupby("county_label")["mw"].agg(["count", "sum"]).reset_index()
-    counties = counties[counties["county_label"] != ""].nlargest(15, "sum").sort_values("sum")
-    if not counties.empty:
-        counties["is_site"] = counties["county_label"].map(lambda c: "Site county" if _county_name_key(c) == site_county else "Other")
-        fig = px.bar(counties, x="sum", y="county_label", orientation="h", color="is_site", text="count",
-                     color_discrete_map={"Site county": "#E8392D", "Other": "#142B49"},
-                     title="Top 15 counties by capacity in view", labels={"sum": "MW", "county_label": "", "is_site": ""})
-        fig.update_traces(texttemplate="%{text} req.", textposition="outside", cliponaxis=False)
-        fig.update_layout(height=430, margin=dict(t=50, b=10, l=10, r=40), paper_bgcolor="#FBF9F7", plot_bgcolor="#FBF9F7")
-        st.plotly_chart(fig, use_container_width=True)
-    cols = ["queue_id", "project", "developer", "technology", "mw", "status", "county", "poi", "queue_date", "cod", "ia_status"]
-    st.dataframe(view[cols].sort_values("mw", ascending=False), hide_index=True, use_container_width=True, height=360)
-    st.download_button("Download ERCOT queue view (CSV)", view[cols].to_csv(index=False).encode("utf-8"),
-                       file_name="ercot_queue_view.csv", mime="text/csv", key="signal_ercot_live_dl")
+    if "cdr_zone" in view.columns:
+        zone = view.groupby("cdr_zone")["mw"].sum().reset_index()
+        zone = zone[~zone["cdr_zone"].isin(["", "nan"])].sort_values("mw", ascending=False)
+        if not zone.empty:
+            fig = px.bar(zone, x="cdr_zone", y="mw", title="Capacity by ERCOT CDR zone",
+                         labels={"cdr_zone": "", "mw": "MW"}, color_discrete_sequence=["#142B49"])
+            fig.update_layout(height=300, margin=dict(t=50, b=10, l=10, r=10), paper_bgcolor="#FBF9F7", plot_bgcolor="#FBF9F7")
+            st.plotly_chart(fig, use_container_width=True)
+    with st.expander("Project list", expanded=False):
+        only = st.toggle("Only the site's county", value=bool(site_county), key="signal_ercot_live_county", disabled=not site_county)
+        table = view[view["county_keys"].map(lambda ks: site_county in ks)] if (only and site_county) else view
+        cols = ["queue_id", "project", "developer", "technology", "mw", "status", "county", "poi", "cdr_zone", "queue_date", "cod", "ia_status"]
+        cols = [c for c in cols if c in table.columns]
+        st.dataframe(table[cols].sort_values("mw", ascending=False), hide_index=True, use_container_width=True, height=360)
+        st.download_button("Download ERCOT queue view (CSV)", table[cols].to_csv(index=False).encode("utf-8"),
+                           file_name="ercot_queue_view.csv", mime="text/csv", key="signal_ercot_live_dl")
