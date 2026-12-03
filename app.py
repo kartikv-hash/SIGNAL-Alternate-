@@ -3553,6 +3553,10 @@ if selected_signal == "I":
         ]))
         st.caption("MISO's POI map is a screening aid. Results are informational and do not replace formal interconnection studies or utility confirmation.")
     elif selected_iso == "ERCOT":
+        from signal_interconnection import render_ercotqueue_map
+        from signal_site_ui import get_active_site as _ercot_active_site
+        render_ercotqueue_map(_ercot_active_site())
+
         st.markdown("#### ERCOT planned capacity additions by fuel type")
         st.markdown(
             "Explore planned commercial operation dates and capacity by fuel type using the September 2026 workbook. "
