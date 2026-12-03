@@ -811,6 +811,60 @@ div[data-testid="stCheckbox"] label p { color: #171923; }
     border-color: #E8392D !important;
 }
 
+/* Alerts: light Sunstripe cards instead of dark theme boxes. */
+.stApp [data-testid="stAlert"],
+.stApp [data-testid="stAlertContainer"],
+.stApp [data-baseweb="notification"] {
+    background: #F5F7FB !important;
+    border: 1px solid #DCE3EE !important;
+    border-left: 4px solid #2F6FB5 !important;
+    border-radius: 12px !important;
+    color: #171923 !important;
+}
+.stApp [data-testid="stAlert"] *, .stApp [data-testid="stAlertContainer"] *,
+.stApp [data-baseweb="notification"] * { color: #171923 !important; }
+.stApp [data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]),
+.stApp [data-baseweb="notification"]:has([data-testid="stAlertContentWarning"]) {
+    background: #FFF8EC !important; border-color: #F3DDB3 !important; border-left-color: #D99A2B !important;
+}
+.stApp [data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]),
+.stApp [data-baseweb="notification"]:has([data-testid="stAlertContentError"]) {
+    background: #FDF0EE !important; border-color: #F2C9C3 !important; border-left-color: #E8392D !important;
+}
+.stApp [data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]),
+.stApp [data-baseweb="notification"]:has([data-testid="stAlertContentSuccess"]) {
+    background: #EFF8F1 !important; border-color: #CFE7D5 !important; border-left-color: #38A169 !important;
+}
+/* Every button style (secondary, link, uploader, download) on light backgrounds. */
+.stApp button[kind="secondary"], .stApp [data-testid="stBaseButton-secondary"],
+.stApp [data-testid="stLinkButton"] a, .stApp [data-testid="stFileUploader"] button,
+.stApp [data-testid="stDownloadButton"] button {
+    background: #FFFFFF !important;
+    color: #E8392D !important;
+    border: 1px solid #E8392D !important;
+    border-radius: 22px !important;
+}
+.stApp button[kind="secondary"] *, .stApp [data-testid="stBaseButton-secondary"] *,
+.stApp [data-testid="stLinkButton"] a *, .stApp [data-testid="stFileUploader"] button *,
+.stApp [data-testid="stDownloadButton"] button * { color: #E8392D !important; }
+.stApp button[kind="primary"], .stApp [data-testid="stBaseButton-primary"] {
+    background: #E8392D !important; color: #FFFFFF !important; border: 1px solid #E8392D !important; border-radius: 22px !important;
+}
+.stApp button[kind="primary"] * , .stApp [data-testid="stBaseButton-primary"] * { color: #FFFFFF !important; }
+.stApp button[kind="secondary"]:hover, .stApp [data-testid="stLinkButton"] a:hover,
+.stApp [data-testid="stFileUploader"] button:hover, .stApp [data-testid="stDownloadButton"] button:hover {
+    background: #E8392D !important; color: #FFFFFF !important;
+}
+.stApp button[kind="secondary"]:hover *, .stApp [data-testid="stLinkButton"] a:hover *,
+.stApp [data-testid="stFileUploader"] button:hover *, .stApp [data-testid="stDownloadButton"] button:hover * { color: #FFFFFF !important; }
+.stApp [data-testid="stFileUploaderDropzoneInstructions"] * { color: #55515A !important; }
+/* Headings stay dark on the ivory page whatever the theme. */
+[data-testid="stMain"] h1, [data-testid="stMain"] h2, [data-testid="stMain"] h3,
+[data-testid="stMain"] h4, [data-testid="stMain"] h5,
+section.main h1, section.main h2, section.main h3, section.main h4 { color: #111526 !important; }
+.stApp [data-testid="stMain"] [data-testid="stCaptionContainer"] * { color: #55515A !important; }
+.stApp [data-testid="stDataFrame"] { background: #FFFFFF; }
+
 /* SIGNAL navigation styles are scoped to .st-key-signal_header above so other radio widgets remain unchanged. */
 
 @media (max-width: 768px) {
@@ -3555,20 +3609,19 @@ if selected_signal == "I":
     elif selected_iso == "ERCOT":
         from signal_interconnection import render_ercotqueue_map
         from signal_site_ui import get_active_site as _ercot_active_site
+        from signal_interconnection import render_ercot_queue_overview
         render_ercotqueue_map(_ercot_active_site())
+        render_ercot_queue_overview(_ercot_active_site(), get_due_diligence())
 
-        st.markdown("#### ERCOT planned capacity additions by fuel type")
-        st.markdown(
-            "Explore planned commercial operation dates and capacity by fuel type using the September 2026 workbook. "
-            "Use the filters to compare years, fuel groups and financial security status."
-        )
+        st.markdown("#### ERCOT capacity changes workbook (optional)")
 
         _ercot_default_workbook = os.path.join(
             os.path.dirname(os.path.abspath(__file__)),
             "ercot_capacity_changes_september_2026.xlsx",
         )
-        _ercot_uploaded_workbook = st.file_uploader(
-            "Replace or refresh the ERCOT capacity workbook (optional)",
+        with st.expander("Optional: load an ERCOT Capacity Changes by Fuel Type workbook"):
+            _ercot_uploaded_workbook = st.file_uploader(
+            "ERCOT capacity changes workbook (XLSX)",
             type=["xlsx", "xls"],
             key="signal_ercot_capacity_analysis_workbook",
             help="The bundled September 2026 workbook loads automatically when it is in the same folder as app.py.",
@@ -3585,10 +3638,8 @@ if selected_signal == "I":
                 st.error(f"Could not read the bundled ERCOT workbook: {_ercot_file_error}")
 
         if _ercot_workbook_bytes is None:
-            st.warning(
-                "The ERCOT workbook is not present beside app.py. Upload the supplied Excel workbook above, "
-                "or add ercot_capacity_changes_september_2026.xlsx to the same GitHub folder as app.py."
-            )
+            st.caption("No capacity-changes workbook loaded, so this optional analysis is skipped. "
+                       "The live queue above already covers planned capacity.")
         else:
             try:
                 _ercot_excel = pd.ExcelFile(io.BytesIO(_ercot_workbook_bytes), engine="openpyxl")
