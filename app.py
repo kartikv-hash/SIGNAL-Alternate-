@@ -865,6 +865,11 @@ section.main h1, section.main h2, section.main h3, section.main h4 { color: #111
 .stApp [data-testid="stMain"] [data-testid="stCaptionContainer"] * { color: #55515A !important; }
 .stApp [data-testid="stDataFrame"] { background: #FFFFFF; }
 
+/* Select boxes: keep the arrow area light too. */
+.stApp [data-baseweb="select"] > div > div,
+.stApp [data-baseweb="select"] > div > div > div { background-color: transparent !important; }
+.stApp [data-baseweb="select"] svg { fill: #55515A !important; color: #55515A !important; }
+
 /* SIGNAL navigation styles are scoped to .st-key-signal_header above so other radio widgets remain unchanged. */
 
 @media (max-width: 768px) {
@@ -3610,8 +3615,8 @@ if selected_signal == "I":
         from signal_interconnection import render_ercotqueue_map
         from signal_site_ui import get_active_site as _ercot_active_site
         from signal_interconnection import render_ercot_queue_overview
-        render_ercotqueue_map(_ercot_active_site())
         render_ercot_queue_overview(_ercot_active_site(), get_due_diligence())
+        render_ercotqueue_map(_ercot_active_site())
 
         st.markdown("#### ERCOT capacity changes workbook (optional)")
 
