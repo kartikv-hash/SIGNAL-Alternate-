@@ -675,6 +675,95 @@ section[data-testid="stSidebar"] input {
     box-shadow: 0 0 0 3px rgba(56,161,105,.12);
 }
 
+/* Form controls: always light fields with dark text, whatever Streamlit theme the browser uses. */
+[data-testid="stTextInput"] div[data-baseweb="input"],
+[data-testid="stTextInput"] div[data-baseweb="base-input"],
+[data-testid="stNumberInput"] div[data-baseweb="input"],
+[data-testid="stNumberInput"] div[data-baseweb="base-input"],
+[data-testid="stTextArea"] div[data-baseweb="textarea"],
+[data-testid="stTextArea"] div[data-baseweb="base-input"],
+[data-testid="stDateInput"] div[data-baseweb="input"],
+[data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+[data-testid="stMultiSelect"] div[data-baseweb="select"] > div {
+    background: #FFFFFF !important;
+    border: 1px solid #D8D0C9 !important;
+    border-radius: 10px !important;
+}
+[data-testid="stTextInput"] input,
+[data-testid="stNumberInput"] input,
+[data-testid="stTextArea"] textarea,
+[data-testid="stDateInput"] input,
+[data-testid="stSelectbox"] input,
+[data-testid="stMultiSelect"] input {
+    background: transparent !important;
+    color: #171923 !important;
+    -webkit-text-fill-color: #171923 !important;
+    caret-color: #E8392D !important;
+}
+[data-testid="stTextInput"] input::placeholder,
+[data-testid="stNumberInput"] input::placeholder,
+[data-testid="stTextArea"] textarea::placeholder {
+    color: #8A8490 !important;
+    -webkit-text-fill-color: #8A8490 !important;
+    opacity: 1 !important;
+}
+[data-testid="stTextInput"] div[data-baseweb="input"]:focus-within,
+[data-testid="stNumberInput"] div[data-baseweb="input"]:focus-within,
+[data-testid="stTextArea"] div[data-baseweb="textarea"]:focus-within {
+    border-color: #E8392D !important;
+    box-shadow: 0 0 0 2px rgba(232, 57, 45, 0.15) !important;
+}
+[data-testid="stSelectbox"] div[data-baseweb="select"] span,
+[data-testid="stSelectbox"] div[data-baseweb="select"] div,
+[data-testid="stMultiSelect"] div[data-baseweb="select"] span,
+[data-testid="stSelectbox"] svg,
+[data-testid="stMultiSelect"] svg {
+    color: #171923 !important;
+    fill: #171923 !important;
+}
+[data-testid="stMultiSelect"] span[data-baseweb="tag"] {
+    background: #FDECEA !important;
+    border: 1px solid #F2C3BE !important;
+}
+[data-testid="stMultiSelect"] span[data-baseweb="tag"] span { color: #B42318 !important; }
+[data-testid="stNumberInput"] button {
+    background: #F5F1EE !important;
+    color: #171923 !important;
+    border-color: #D8D0C9 !important;
+}
+[data-baseweb="popover"] ul,
+[data-baseweb="popover"] [role="listbox"],
+[data-baseweb="menu"] {
+    background: #FFFFFF !important;
+}
+[data-baseweb="popover"] [role="option"],
+[data-baseweb="popover"] li,
+[data-baseweb="menu"] [role="option"] {
+    background: #FFFFFF !important;
+    color: #171923 !important;
+}
+[data-baseweb="popover"] [role="option"]:hover,
+[data-baseweb="popover"] [aria-selected="true"] {
+    background: #FDECEA !important;
+}
+[data-testid="stFileUploader"] section,
+[data-testid="stFileUploaderDropzone"] {
+    background: #FFFFFF !important;
+    border: 1px dashed #CFC5BD !important;
+}
+[data-testid="stFileUploader"] section *,
+[data-testid="stFileUploaderDropzone"] * {
+    color: #343039 !important;
+}
+[data-testid="stExpander"] details,
+[data-testid="stExpander"] summary {
+    background: #FFFFFF !important;
+    color: #171923 !important;
+}
+[data-testid="stExpander"] summary * { color: #171923 !important; }
+div[data-testid="stRadio"] label p,
+div[data-testid="stCheckbox"] label p { color: #171923; }
+
 /* SIGNAL navigation styles are scoped to .st-key-signal_header above so other radio widgets remain unchanged. */
 
 @media (max-width: 768px) {
