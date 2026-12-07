@@ -736,7 +736,7 @@ def render_signal_i(site, dd):
                            file_name="signal_I_queue_view.csv", mime="text/csv", key="signal_i_dl")
         st.caption("Queued MW is competition for grid capacity, not available capacity; many requests withdraw.")
     with t2:
-        fmap = folium.Map(location=list(site["centroid"]), zoom_start=9, tiles="CartoDB positron", control_scale=True)
+        fmap = folium.Map(location=list(site["centroid"]), zoom_start=9, tiles=sg.LIGHT_TILES, attr=sg.LIGHT_ATTR, control_scale=True)
         max_mw = max([r["active_mw"] for r in a["by_county"]] + [1])
         cstats = {r["county"]: r for r in a["by_county"]}
         cg = folium.FeatureGroup(name="Counties: active queue MW")
@@ -981,7 +981,9 @@ def render_ercot_queue_overview(site=None, dd=None):
                                      name="Your site", hovertemplate=f"<b>{site['name']}</b><extra></extra>"))
             center = {"lat": lat, "lon": lon}
         layout_key = "map" if hasattr(go, "Choroplethmap") else "mapbox"
-        fig.update_layout(**{layout_key: dict(style="carto-positron", center=center, zoom=6 if site else 4.6)},
+        fig.update_layout(**{layout_key: dict(style="white-bg", center=center, zoom=6 if site else 4.6,
+                                              layers=[{"below": "traces", "sourcetype": "raster", "sourceattribution": sg.LIGHT_ATTR,
+                                                       "source": [sg.LIGHT_TILES]}])},
                           height=620, margin=dict(t=0, b=0, l=0, r=0), showlegend=False, paper_bgcolor="#FBF9F7")
         st.plotly_chart(fig, use_container_width=True, key="signal_ercot_queue_map")
 
