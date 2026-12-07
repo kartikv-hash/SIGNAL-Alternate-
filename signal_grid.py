@@ -264,11 +264,14 @@ out center tags;"""
                     continue
                 tags = el.get("tags", {})
                 kv = None
-                try:
-                    v = float(str(tags.get("voltage", "")).split(";")[0])
-                    kv = v / 1000 if v > 1000 else v
-                except ValueError:
-                    pass
+                vals = []
+                for part in re.split(r"[;,]", str(tags.get("voltage", ""))):
+                    try:
+                        v = float(part.strip())
+                        vals.append(v / 1000 if v > 1000 else v)
+                    except ValueError:
+                        pass
+                kv = max(vals) if vals else None  # "12470;138000" is a 138 kV substation
                 if tags.get("substation") in ("minor_distribution",) and not tags.get("name"):
                     continue
                 out.append({"name": tags.get("name", ""), "lat": elat, "lon": elon, "max_kv": kv, "min_kv": None,
@@ -1110,7 +1113,7 @@ def ranking_paragraphs(rank):
 @_cache(ttl=6 * 3600, show_spinner=False)
 def _cached_assets(site_key, geometry_json, bbox, radius):
     import json
-    site = {"geometry": json.loads(geometry_json), "bbox": tuple(bbox)}
+    site = sg.make_site(json.loads(geometry_json))  # needs the centroid for distances
     return grid_assets(site, radius)
 
 
@@ -1348,7 +1351,11 @@ def render_node_ranking(site, dd, subs, nodes, market, zone, hub, radius, eia_lo
                 gen_fn = _gen_near_fn(eia_loader, site, radius)
         rows = node_candidates(subs, nodes, market, zone, hub, max_mi, i_res, gen_fn)
         if not rows:
-            st.warning(f"No substations of 60 kV+ within {max_mi} miles.")
+            hv = [x for x in subs if not x.get("max_kv") or x["max_kv"] >= 60]
+            near = min((x["distance_mi"] for x in hv), default=None)
+            st.warning(f"No substations of 60 kV+ (or unknown voltage) within {max_mi} miles of the site."
+                       + (f" The nearest is {near:.1f} miles away: raise **Max gen-tie distance**." if near else
+                          f" None were found within the {radius}-mile search radius either; check the notes under the map above."))
             return
         locs = tuple(dict.fromkeys([r["node"] for r in rows] + ([hub] if hub else [])))
         try:
