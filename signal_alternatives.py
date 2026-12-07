@@ -506,7 +506,7 @@ def _map(site, projects, solar_fp, wind, sat, radius, my_set):
     from folium.plugins import Fullscreen
     lat0, lon0 = site["centroid"]
     m = folium.Map(location=[lat0, lon0], zoom_start=11 if radius <= 10 else 10 if radius <= 25 else 9,
-                   tiles="CartoDB positron", control_scale=True, prefer_canvas=True)
+                   tiles=sg.LIGHT_TILES, attr=sg.LIGHT_ATTR, control_scale=True, prefer_canvas=True)
     folium.TileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
                      attr="Esri World Imagery", name="Satellite").add_to(m)
     Fullscreen(position="topright").add_to(m)
