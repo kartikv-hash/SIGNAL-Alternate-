@@ -25,6 +25,10 @@ ACRE_M2 = 4046.8564224
 MILE_M = 1609.344
 
 # Public layers (no API key). Verified service locations as of Dec 2026.
+# Carto basemaps now need an API key, so maps use Esri's light-gray canvas.
+LIGHT_TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+LIGHT_ATTR = "Esri, HERE, Garmin, OpenStreetMap contributors"
+
 LAYERS = {
     "transmission": {
         "url": "https://services2.arcgis.com/FiaPA4ga0iQKduv3/arcgis/rest/services/US_Electric_Power_Transmission_Lines/FeatureServer/0",
