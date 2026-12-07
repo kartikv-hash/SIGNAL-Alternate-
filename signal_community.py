@@ -681,7 +681,7 @@ def _sentiment_table(upload):
 def _map(site, places, sent_places, articles_by_place):
     import folium
     lat, lon = site["centroid"]
-    m = folium.Map(location=[lat, lon], zoom_start=10, tiles="CartoDB positron", control_scale=True)
+    m = folium.Map(location=[lat, lon], zoom_start=10, tiles=sg.LIGHT_TILES, attr=sg.LIGHT_ATTR, control_scale=True)
     folium.GeoJson({"type": "Feature", "geometry": site["geometry"], "properties": {}},
                    style_function=lambda _: {"color": RED, "weight": 3, "fillColor": RED, "fillOpacity": 0.25},
                    tooltip=site["name"]).add_to(m)
