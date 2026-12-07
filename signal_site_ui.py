@@ -53,7 +53,7 @@ def set_extra_section(key, section):
 
 
 def extra_sections():
-    order = ["I", "G", "N", "A", "L"]
+    order = ["T", "I", "G", "N", "A", "L"]
     sections = st.session_state.get("signal_extra_sections", {})
     return [sections[k] for k in order if k in sections]
 
@@ -536,4 +536,9 @@ def render_signal_s():
     if dd:
         dd["site"]["name"] = site["name"]
         render_results(dd)
+        try:
+            from signal_topo import render_topography
+            render_topography(dd["site"], dd)
+        except Exception as exc:
+            st.warning(f"Topography could not be shown: {exc}")
         render_exports(dd)
