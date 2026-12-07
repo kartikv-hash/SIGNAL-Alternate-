@@ -2711,7 +2711,7 @@ if selected_signal == "G":
     from signal_grid import render_signal_g
     from signal_site_ui import get_active_site as _g_active_site
     try:
-        render_signal_g(_g_active_site(), get_due_diligence(), eia_loader=lambda: load_eia_assets()[0])
+        render_signal_g(_g_active_site(), get_due_diligence())
     except Exception as _g_exc:
         st.error(f"Grid & nodal analysis could not run: {_g_exc}")
 
@@ -3392,2822 +3392,2820 @@ if selected_signal == "G":
 # SIGNAL I — INTERCONNECTION OPPORTUNITIES
 # ============================================================
 if selected_signal == "I":
-    st.markdown('<div class="section-title">I | Interconnection</div>', unsafe_allow_html=True)
-    st.caption("Size your project against this site, then see every interconnection request around it.")
+    st.markdown('<div class="section-title">I | Interconnection Opportunities</div>', unsafe_allow_html=True)
+    st.markdown(
+        "Interconnection queue activity around the site selected in S: how much capacity is already requested in "
+        "nearby counties and at nearby substations, how often requests withdraw, and what is planned to come online."
+    )
     from signal_interconnection import render_signal_i
     from signal_site_ui import get_active_site
     render_signal_i(get_active_site(), get_due_diligence())
 
-    st.markdown('<div class="section-title">3 · Market tools</div>', unsafe_allow_html=True)
-    _i_tool = st.radio(
-        "Market tools",
-        ["Hide", "Show ISO / utility tools (POI heatmaps, statewide ERCOT queue, Duke DEC / DEP studies)"],
-        horizontal=True, label_visibility="collapsed", key="signal_i_more_tool",
+    st.markdown('<div class="section-title">Market-specific interconnection tools</div>', unsafe_allow_html=True)
+    st.caption("POI heatmaps, ERCOT planned capacity, Duke DEC / DEP study tools and cluster-study analysis.")
+    # Default the market to the one serving the active site (only until the user picks another).
+    _i_dd = get_due_diligence()
+    _i_state = ((_i_dd or {}).get("location") or {}).get("state_code")
+    _i_default = {"TX": "ERCOT", "NC": "DEC | Duke Energy Carolinas", "SC": "DEC | Duke Energy Carolinas",
+                  "CA": "CAISO", "NY": "NYISO", "PA": "PJM", "NJ": "PJM", "MD": "PJM", "VA": "PJM", "OH": "PJM",
+                  "WV": "PJM", "DE": "PJM", "KS": "SPP", "OK": "SPP", "NE": "SPP", "MN": "MISO", "IA": "MISO",
+                  "WI": "MISO", "IN": "MISO", "MI": "MISO", "LA": "MISO", "AR": "MISO", "MS": "MISO",
+                  "ME": "ISO New England", "NH": "ISO New England", "VT": "ISO New England", "MA": "ISO New England",
+                  "RI": "ISO New England", "CT": "ISO New England"}.get(_i_state)
+    if _i_default and st.session_state.get("signal_i_market_for_state") != _i_state:
+        st.session_state["signal_selected_iso"] = _i_default
+        st.session_state["signal_i_market_for_state"] = _i_state
+
+    _iso_rto_options = [
+        "ERCOT", "MISO", "PJM", "SPP", "CAISO", "NYISO", "ISO New England",
+        "DEC | Duke Energy Carolinas", "DEP | Duke Energy Progress",
+    ]
+    if st.session_state.get("signal_selected_iso") == "ISO-NE":
+        st.session_state["signal_selected_iso"] = "ISO New England"
+
+    if st.session_state.get("signal_selected_iso") not in _iso_rto_options:
+        st.session_state["signal_selected_iso"] = "MISO"
+    selected_iso = st.selectbox(
+        "Select market / utility",
+        _iso_rto_options,
+        key="signal_selected_iso",
+        help="Choose an ISO/RTO, or select DEC / DEP to open Duke Energy's utility specific POI heatmap.",
     )
-    if _i_tool != "Hide":
-        # Default the market to the one serving the active site (only until the user picks another).
-        _i_dd = get_due_diligence()
-        _i_state = ((_i_dd or {}).get("location") or {}).get("state_code")
-        _i_default = {"TX": "ERCOT", "NC": "DEC | Duke Energy Carolinas", "SC": "DEC | Duke Energy Carolinas",
-                      "CA": "CAISO", "NY": "NYISO", "PA": "PJM", "NJ": "PJM", "MD": "PJM", "VA": "PJM", "OH": "PJM",
-                      "WV": "PJM", "DE": "PJM", "KS": "SPP", "OK": "SPP", "NE": "SPP", "MN": "MISO", "IA": "MISO",
-                      "WI": "MISO", "IN": "MISO", "MI": "MISO", "LA": "MISO", "AR": "MISO", "MS": "MISO",
-                      "ME": "ISO New England", "NH": "ISO New England", "VT": "ISO New England", "MA": "ISO New England",
-                      "RI": "ISO New England", "CT": "ISO New England"}.get(_i_state)
-        if _i_default and st.session_state.get("signal_i_market_for_state") != _i_state:
-            st.session_state["signal_selected_iso"] = _i_default
-            st.session_state["signal_i_market_for_state"] = _i_state
+    _iso_key = re.sub(r"[^a-z0-9]+", "_", selected_iso.lower()).strip("_")
+    st.markdown(f"### {selected_iso} interconnection overview")
 
-        _iso_rto_options = [
-            "ERCOT", "MISO", "PJM", "SPP", "CAISO", "NYISO", "ISO New England",
-            "DEC | Duke Energy Carolinas", "DEP | Duke Energy Progress",
-        ]
-        if st.session_state.get("signal_selected_iso") == "ISO-NE":
-            st.session_state["signal_selected_iso"] = "ISO New England"
-
-        if st.session_state.get("signal_selected_iso") not in _iso_rto_options:
-            st.session_state["signal_selected_iso"] = "MISO"
-        selected_iso = st.selectbox(
-            "Select market / utility",
-            _iso_rto_options,
-            key="signal_selected_iso",
-            help="Choose an ISO/RTO, or select DEC / DEP to open Duke Energy's utility specific POI heatmap.",
+    if selected_iso == "MISO":
+        st.markdown("#### MISO POI capacity heatmap")
+        st.markdown(
+            "Explore the POI map to screen candidate connection points. The map includes a requested MW input, "
+            "voltage and POI filters, capacity shading, and an analysis summary for monitored facilities."
         )
-        _iso_key = re.sub(r"[^a-z0-9]+", "_", selected_iso.lower()).strip("_")
-        st.markdown(f"### {selected_iso} interconnection overview")
+        _poi_map_url = "https://cloud.cartovista.com/miso/ferc/poi-analysis-map"
+        try:
+            st.components.v1.iframe(_poi_map_url, height=720, scrolling=True)
+        except Exception:
+            st.warning("The POI map could not be embedded in this session. Open it directly using the link below.")
+        st.markdown(f"[Open the MISO POI analysis map in a new tab]({_poi_map_url})")
 
-        if selected_iso == "MISO":
-            st.markdown("#### MISO POI capacity heatmap")
-            st.markdown(
-                "Explore the POI map to screen candidate connection points. The map includes a requested MW input, "
-                "voltage and POI filters, capacity shading, and an analysis summary for monitored facilities."
-            )
-            _poi_map_url = "https://cloud.cartovista.com/miso/ferc/poi-analysis-map"
+        with st.expander("How to read the POI heatmap", expanded=True):
+            _poi_col1, _poi_col2, _poi_col3 = st.columns(3)
+            with _poi_col1:
+                st.markdown("**1. Set the project scenario**")
+                st.write("Enter a proposed MW request and select the voltage level where applicable. Use the POI filter to focus the analysis on a candidate connection point.")
+            with _poi_col2:
+                st.markdown("**2. Review capacity and impacts**")
+                st.write("Check the displayed capacity scale, then inspect monitored facility results such as MW available, DFAX, MW impact, percentage impact, and before/after loading.")
+            with _poi_col3:
+                st.markdown("**3. Treat results as screening**")
+                st.write("Areas showing limited or negative modeled capacity deserve deeper review. The result is not an interconnection offer and may not include every system, voltage, or stability constraint.")
+
+        st.markdown("#### MISO active projects in the interconnection queue")
+        st.markdown(
+            "Use the active project map to see how queued projects are distributed across the MISO footprint. "
+            "Project type, fuel type, and study cycle patterns can help identify locations where several proposed resources may share study exposure."
+        )
+        _active_queue_map_url = "https://cloud.cartovista.com/miso/ferc/current-queue-map"
+        try:
+            st.components.v1.iframe(_active_queue_map_url, height=680, scrolling=True)
+        except Exception:
+            st.warning("The active project map could not be embedded in this session. Open it directly using the link below.")
+        st.markdown(f"[Open the MISO active projects map in a new tab]({_active_queue_map_url})")
+        st.markdown(
+            "Official MISO resources: [Interactive queue and project status](https://www.misoenergy.org/planning/resource-utilization/GI_Queue/gi-interactive-queue/) · "
+            "[Generator Interconnection Queue landing page](https://www.misoenergy.org/planning/resource-utilization/GI_Queue/)"
+        )
+
+        st.markdown("#### What to look for in the MISO maps")
+        st.markdown("\n".join([
+            "- **Project clusters:** multiple active projects near the same POI or transmission area can signal shared study exposure; it does not by itself prove congestion.",
+            "- **Compare queue and POI results:** use the active project map for queue context, then test the proposed MW request in the POI map and review modeled facility impacts.",
+            "- **Queue MW is not grid headroom:** requested capacity is not available transmission capacity, and not every queued project will reach commercial operation.",
+            "- **Check the data vintage:** confirm the map/model and study-cycle dates and validate findings against formal MISO studies and the relevant transmission owner."
+        ]))
+        st.caption("MISO's POI map is a screening aid. Results are informational and do not replace formal interconnection studies or utility confirmation.")
+    elif selected_iso == "ERCOT":
+        from signal_interconnection import render_ercotqueue_map
+        from signal_site_ui import get_active_site as _ercot_active_site
+        from signal_interconnection import render_ercot_queue_overview
+        render_ercot_queue_overview(_ercot_active_site(), get_due_diligence())
+        render_ercotqueue_map(_ercot_active_site())
+
+        st.markdown("#### ERCOT capacity changes workbook (optional)")
+
+        _ercot_default_workbook = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            "ercot_capacity_changes_september_2026.xlsx",
+        )
+        with st.expander("Optional: load an ERCOT Capacity Changes by Fuel Type workbook"):
+            _ercot_uploaded_workbook = st.file_uploader(
+            "ERCOT capacity changes workbook (XLSX)",
+            type=["xlsx", "xls"],
+            key="signal_ercot_capacity_analysis_workbook",
+            help="The bundled September 2026 workbook loads automatically when it is in the same folder as app.py.",
+        )
+
+        _ercot_workbook_bytes = None
+        if _ercot_uploaded_workbook is not None:
+            _ercot_workbook_bytes = _ercot_uploaded_workbook.getvalue()
+        elif os.path.isfile(_ercot_default_workbook):
             try:
-                st.components.v1.iframe(_poi_map_url, height=720, scrolling=True)
-            except Exception:
-                st.warning("The POI map could not be embedded in this session. Open it directly using the link below.")
-            st.markdown(f"[Open the MISO POI analysis map in a new tab]({_poi_map_url})")
+                with open(_ercot_default_workbook, "rb") as _ercot_file:
+                    _ercot_workbook_bytes = _ercot_file.read()
+            except OSError as _ercot_file_error:
+                st.error(f"Could not read the bundled ERCOT workbook: {_ercot_file_error}")
 
-            with st.expander("How to read the POI heatmap", expanded=True):
-                _poi_col1, _poi_col2, _poi_col3 = st.columns(3)
-                with _poi_col1:
-                    st.markdown("**1. Set the project scenario**")
-                    st.write("Enter a proposed MW request and select the voltage level where applicable. Use the POI filter to focus the analysis on a candidate connection point.")
-                with _poi_col2:
-                    st.markdown("**2. Review capacity and impacts**")
-                    st.write("Check the displayed capacity scale, then inspect monitored facility results such as MW available, DFAX, MW impact, percentage impact, and before/after loading.")
-                with _poi_col3:
-                    st.markdown("**3. Treat results as screening**")
-                    st.write("Areas showing limited or negative modeled capacity deserve deeper review. The result is not an interconnection offer and may not include every system, voltage, or stability constraint.")
-
-            st.markdown("#### MISO active projects in the interconnection queue")
-            st.markdown(
-                "Use the active project map to see how queued projects are distributed across the MISO footprint. "
-                "Project type, fuel type, and study cycle patterns can help identify locations where several proposed resources may share study exposure."
-            )
-            _active_queue_map_url = "https://cloud.cartovista.com/miso/ferc/current-queue-map"
+        if _ercot_workbook_bytes is None:
+            st.caption("No capacity-changes workbook loaded, so this optional analysis is skipped. "
+                       "The live queue above already covers planned capacity.")
+        else:
             try:
-                st.components.v1.iframe(_active_queue_map_url, height=680, scrolling=True)
-            except Exception:
-                st.warning("The active project map could not be embedded in this session. Open it directly using the link below.")
-            st.markdown(f"[Open the MISO active projects map in a new tab]({_active_queue_map_url})")
-            st.markdown(
-                "Official MISO resources: [Interactive queue and project status](https://www.misoenergy.org/planning/resource-utilization/GI_Queue/gi-interactive-queue/) · "
-                "[Generator Interconnection Queue landing page](https://www.misoenergy.org/planning/resource-utilization/GI_Queue/)"
-            )
-
-            st.markdown("#### What to look for in the MISO maps")
-            st.markdown("\n".join([
-                "- **Project clusters:** multiple active projects near the same POI or transmission area can signal shared study exposure; it does not by itself prove congestion.",
-                "- **Compare queue and POI results:** use the active project map for queue context, then test the proposed MW request in the POI map and review modeled facility impacts.",
-                "- **Queue MW is not grid headroom:** requested capacity is not available transmission capacity, and not every queued project will reach commercial operation.",
-                "- **Check the data vintage:** confirm the map/model and study-cycle dates and validate findings against formal MISO studies and the relevant transmission owner."
-            ]))
-            st.caption("MISO's POI map is a screening aid. Results are informational and do not replace formal interconnection studies or utility confirmation.")
-        elif selected_iso == "ERCOT":
-            from signal_interconnection import render_ercotqueue_map
-            from signal_site_ui import get_active_site as _ercot_active_site
-            from signal_interconnection import render_ercot_queue_overview
-            render_ercot_queue_overview(_ercot_active_site(), get_due_diligence())
-            render_ercotqueue_map(_ercot_active_site())
-
-            st.markdown("#### ERCOT capacity changes workbook (optional)")
-
-            _ercot_default_workbook = os.path.join(
-                os.path.dirname(os.path.abspath(__file__)),
-                "ercot_capacity_changes_september_2026.xlsx",
-            )
-            with st.expander("Optional: load an ERCOT Capacity Changes by Fuel Type workbook"):
-                _ercot_uploaded_workbook = st.file_uploader(
-                "ERCOT capacity changes workbook (XLSX)",
-                type=["xlsx", "xls"],
-                key="signal_ercot_capacity_analysis_workbook",
-                help="The bundled September 2026 workbook loads automatically when it is in the same folder as app.py.",
-            )
-
-            _ercot_workbook_bytes = None
-            if _ercot_uploaded_workbook is not None:
-                _ercot_workbook_bytes = _ercot_uploaded_workbook.getvalue()
-            elif os.path.isfile(_ercot_default_workbook):
-                try:
-                    with open(_ercot_default_workbook, "rb") as _ercot_file:
-                        _ercot_workbook_bytes = _ercot_file.read()
-                except OSError as _ercot_file_error:
-                    st.error(f"Could not read the bundled ERCOT workbook: {_ercot_file_error}")
-
-            if _ercot_workbook_bytes is None:
-                st.caption("No capacity-changes workbook loaded, so this optional analysis is skipped. "
-                           "The live queue above already covers planned capacity.")
-            else:
-                try:
-                    _ercot_excel = pd.ExcelFile(io.BytesIO(_ercot_workbook_bytes), engine="openpyxl")
-                    _ercot_sheet_map = {
-                        "Wind Chart": "Wind",
-                        "Solar Chart": "Solar",
-                        "Battery Chart": "Battery",
-                        "Gas-Combined Cycle Chart": "Gas",
-                        "Gas-Other Chart": "Gas",
-                    }
-                    _ercot_parts = []
-                    for _ercot_sheet, _ercot_fuel_label in _ercot_sheet_map.items():
-                        _ercot_part = pd.read_excel(
-                            _ercot_excel,
-                            sheet_name=_ercot_sheet,
-                            usecols="I:R",
-                        )
-                        _ercot_part.columns = [str(_c).strip() for _c in _ercot_part.columns]
-                        _ercot_part = _ercot_part.loc[
-                            _ercot_part["INR"].notna()
-                            & _ercot_part["Project Name"].notna()
-                            & (_ercot_part["INR"].astype(str).str.strip().str.upper() != "INR")
-                        ].copy()
-                        _ercot_part["Fuel"] = _ercot_fuel_label
-                        _ercot_part["Source Sheet"] = _ercot_sheet
-                        _ercot_parts.append(_ercot_part)
-
-                    _ercot_all = pd.concat(_ercot_parts, ignore_index=True)
-                    _ercot_all["INR"] = _ercot_all["INR"].astype(str).str.strip()
-                    _ercot_all["Project Name"] = _ercot_all["Project Name"].astype(str).str.strip()
-                    _ercot_all["County"] = _ercot_all["County"].fillna("Not reported").astype(str).str.strip()
-                    _ercot_all["Technology"] = _ercot_all["Technology"].fillna("Not reported").astype(str).str.strip()
-                    _ercot_all["Capacity (MW)"] = pd.to_numeric(_ercot_all["Capacity (MW)"], errors="coerce")
-                    _ercot_all["Year"] = pd.to_numeric(_ercot_all["Year"], errors="coerce")
-
-                    def _ercot_parse_excel_date(_series):
-                        _numeric_dates = pd.to_numeric(_series, errors="coerce")
-                        _parsed_dates = pd.to_datetime(_series, errors="coerce")
-                        _serial_mask = _numeric_dates.between(20000, 80000)
-                        if _serial_mask.any():
-                            _parsed_dates.loc[_serial_mask] = pd.to_datetime(
-                                _numeric_dates.loc[_serial_mask],
-                                unit="D",
-                                origin="1899-12-30",
-                                errors="coerce",
-                            )
-                        return _parsed_dates
-
-                    _ercot_all["Projected COD"] = _ercot_parse_excel_date(_ercot_all["Projected COD"])
-                    _ercot_all["IA Signed"] = _ercot_parse_excel_date(_ercot_all["IA Signed"])
-                    _ercot_all["Capacity (MW)"] = _ercot_all["Capacity (MW)"].fillna(0.0)
-                    _ercot_all["Financial Security"] = (
-                        _ercot_all["Financial Security"].fillna("Not reported").astype(str).str.strip()
+                _ercot_excel = pd.ExcelFile(io.BytesIO(_ercot_workbook_bytes), engine="openpyxl")
+                _ercot_sheet_map = {
+                    "Wind Chart": "Wind",
+                    "Solar Chart": "Solar",
+                    "Battery Chart": "Battery",
+                    "Gas-Combined Cycle Chart": "Gas",
+                    "Gas-Other Chart": "Gas",
+                }
+                _ercot_parts = []
+                for _ercot_sheet, _ercot_fuel_label in _ercot_sheet_map.items():
+                    _ercot_part = pd.read_excel(
+                        _ercot_excel,
+                        sheet_name=_ercot_sheet,
+                        usecols="I:R",
                     )
-                    _ercot_all.loc[_ercot_all["Financial Security"].isin(["", "nan", "None"]), "Financial Security"] = "Not reported"
-                    _ercot_all["COD Year"] = _ercot_all["Projected COD"].dt.year
-                    _ercot_all["COD Month"] = _ercot_all["Projected COD"].dt.strftime("%Y-%m")
-                    _ercot_all["Capacity (GW)"] = _ercot_all["Capacity (MW)"] / 1000.0
-
-                    _ercot_fuels = sorted(_ercot_all["Fuel"].dropna().unique().tolist())
-                    _ercot_years = sorted(_ercot_all["COD Year"].dropna().astype(int).unique().tolist())
-                    _ercot_security_options = sorted(_ercot_all["Financial Security"].dropna().unique().tolist())
-                    _ef1, _ef2, _ef3 = st.columns([1.2, 1, 1.2])
-                    with _ef1:
-                        _ercot_selected_fuels = st.multiselect(
-                            "Fuel type",
-                            _ercot_fuels,
-                            default=_ercot_fuels,
-                            key="signal_ercot_capacity_fuel_filter",
-                        )
-                    with _ef2:
-                        _ercot_selected_years = st.multiselect(
-                            "Projected COD year",
-                            _ercot_years,
-                            default=_ercot_years,
-                            key="signal_ercot_capacity_year_filter",
-                        )
-                    with _ef3:
-                        _ercot_selected_security = st.multiselect(
-                            "Financial security",
-                            _ercot_security_options,
-                            default=_ercot_security_options,
-                            key="signal_ercot_capacity_security_filter",
-                        )
-
-                    _ercot_filtered = _ercot_all[
-                        _ercot_all["Fuel"].isin(_ercot_selected_fuels)
-                        & _ercot_all["COD Year"].isin(_ercot_selected_years)
-                        & _ercot_all["Financial Security"].isin(_ercot_selected_security)
+                    _ercot_part.columns = [str(_c).strip() for _c in _ercot_part.columns]
+                    _ercot_part = _ercot_part.loc[
+                        _ercot_part["INR"].notna()
+                        & _ercot_part["Project Name"].notna()
+                        & (_ercot_part["INR"].astype(str).str.strip().str.upper() != "INR")
                     ].copy()
+                    _ercot_part["Fuel"] = _ercot_fuel_label
+                    _ercot_part["Source Sheet"] = _ercot_sheet
+                    _ercot_parts.append(_ercot_part)
 
-                    if _ercot_filtered.empty:
-                        st.info("No records match the current filters. Select at least one fuel type, year and security status.")
-                    else:
-                        _ercot_total_mw = float(_ercot_filtered["Capacity (MW)"].sum())
-                        _ercot_total_projects = int(len(_ercot_filtered))
-                        _ercot_fuel_totals = _ercot_filtered.groupby("Fuel", dropna=False)["Capacity (MW)"].sum().sort_values(ascending=False)
-                        _ercot_top_fuel = str(_ercot_fuel_totals.index[0]) if len(_ercot_fuel_totals) else "Not available"
-                        _ercot_security_yes = int((_ercot_filtered["Financial Security"].str.casefold() == "yes").sum())
-                        _ercot_security_yes_pct = _ercot_security_yes / _ercot_total_projects if _ercot_total_projects else 0
+                _ercot_all = pd.concat(_ercot_parts, ignore_index=True)
+                _ercot_all["INR"] = _ercot_all["INR"].astype(str).str.strip()
+                _ercot_all["Project Name"] = _ercot_all["Project Name"].astype(str).str.strip()
+                _ercot_all["County"] = _ercot_all["County"].fillna("Not reported").astype(str).str.strip()
+                _ercot_all["Technology"] = _ercot_all["Technology"].fillna("Not reported").astype(str).str.strip()
+                _ercot_all["Capacity (MW)"] = pd.to_numeric(_ercot_all["Capacity (MW)"], errors="coerce")
+                _ercot_all["Year"] = pd.to_numeric(_ercot_all["Year"], errors="coerce")
 
-                        _ek1, _ek2, _ek3, _ek4 = st.columns(4)
-                        _ek1.metric("Projects in current view", f"{_ercot_total_projects:,}")
-                        _ek2.metric("Planned capacity in view", f"{_ercot_total_mw / 1000:,.2f} GW")
-                        _ek3.metric("Largest fuel by capacity", _ercot_top_fuel, f"{_ercot_fuel_totals.iloc[0] / 1000:,.2f} GW")
-                        _ek4.metric("Financial security = Yes", f"{_ercot_security_yes:,}", f"{_ercot_security_yes_pct:.1%} of visible projects")
+                def _ercot_parse_excel_date(_series):
+                    _numeric_dates = pd.to_numeric(_series, errors="coerce")
+                    _parsed_dates = pd.to_datetime(_series, errors="coerce")
+                    _serial_mask = _numeric_dates.between(20000, 80000)
+                    if _serial_mask.any():
+                        _parsed_dates.loc[_serial_mask] = pd.to_datetime(
+                            _numeric_dates.loc[_serial_mask],
+                            unit="D",
+                            origin="1899-12-30",
+                            errors="coerce",
+                        )
+                    return _parsed_dates
 
-                        st.markdown("##### Capacity mix and projected COD pipeline")
-                        _ec1, _ec2 = st.columns(2)
-                        with _ec1:
-                            _ercot_mix = (
-                                _ercot_filtered.groupby("Fuel", as_index=False)
-                                .agg(**{"Capacity (MW)": ("Capacity (MW)", "sum"), "Projects": ("INR", "count")})
-                                .sort_values("Capacity (MW)", ascending=False)
-                            )
-                            _fig_ercot_mix = px.bar(
-                                _ercot_mix,
-                                x="Fuel",
-                                y="Capacity (MW)",
-                                text="Capacity (MW)",
-                                title="Planned capacity by fuel type",
-                                color="Fuel",
-                                color_discrete_sequence=["#E8392D", "#142B49", "#D99A2B", "#428A91"],
-                                hover_data={"Projects": True, "Capacity (MW)": ":,.2f"},
-                                template="plotly_white",
-                            )
-                            _fig_ercot_mix.update_traces(texttemplate="%{y:,.0f} MW", textposition="outside", cliponaxis=False)
-                            _fig_ercot_mix.update_layout(showlegend=False, yaxis_title="Planned capacity (MW)", xaxis_title="Fuel type", margin=dict(l=10, r=10, t=55, b=10))
-                            st.plotly_chart(_fig_ercot_mix, use_container_width=True)
+                _ercot_all["Projected COD"] = _ercot_parse_excel_date(_ercot_all["Projected COD"])
+                _ercot_all["IA Signed"] = _ercot_parse_excel_date(_ercot_all["IA Signed"])
+                _ercot_all["Capacity (MW)"] = _ercot_all["Capacity (MW)"].fillna(0.0)
+                _ercot_all["Financial Security"] = (
+                    _ercot_all["Financial Security"].fillna("Not reported").astype(str).str.strip()
+                )
+                _ercot_all.loc[_ercot_all["Financial Security"].isin(["", "nan", "None"]), "Financial Security"] = "Not reported"
+                _ercot_all["COD Year"] = _ercot_all["Projected COD"].dt.year
+                _ercot_all["COD Month"] = _ercot_all["Projected COD"].dt.strftime("%Y-%m")
+                _ercot_all["Capacity (GW)"] = _ercot_all["Capacity (MW)"] / 1000.0
 
-                        with _ec2:
-                            _ercot_annual = (
-                                _ercot_filtered.dropna(subset=["COD Year"])
-                                .groupby(["COD Year", "Fuel"], as_index=False)
-                                .agg(**{"Capacity (MW)": ("Capacity (MW)", "sum"), "Projects": ("INR", "count")})
-                            )
-                            _ercot_annual["COD Year"] = _ercot_annual["COD Year"].astype(int).astype(str)
-                            _fig_ercot_annual = px.bar(
-                                _ercot_annual,
-                                x="COD Year",
-                                y="Capacity (MW)",
-                                color="Fuel",
-                                barmode="stack",
-                                title="Capacity by projected COD year",
-                                color_discrete_sequence=["#E8392D", "#142B49", "#D99A2B", "#428A91"],
-                                hover_data={"Projects": True, "Capacity (MW)": ":,.2f"},
-                                template="plotly_white",
-                            )
-                            _fig_ercot_annual.update_layout(yaxis_title="Planned capacity (MW)", xaxis_title="Projected COD year", legend_title_text="Fuel", margin=dict(l=10, r=10, t=55, b=10))
-                            st.plotly_chart(_fig_ercot_annual, use_container_width=True)
+                _ercot_fuels = sorted(_ercot_all["Fuel"].dropna().unique().tolist())
+                _ercot_years = sorted(_ercot_all["COD Year"].dropna().astype(int).unique().tolist())
+                _ercot_security_options = sorted(_ercot_all["Financial Security"].dropna().unique().tolist())
+                _ef1, _ef2, _ef3 = st.columns([1.2, 1, 1.2])
+                with _ef1:
+                    _ercot_selected_fuels = st.multiselect(
+                        "Fuel type",
+                        _ercot_fuels,
+                        default=_ercot_fuels,
+                        key="signal_ercot_capacity_fuel_filter",
+                    )
+                with _ef2:
+                    _ercot_selected_years = st.multiselect(
+                        "Projected COD year",
+                        _ercot_years,
+                        default=_ercot_years,
+                        key="signal_ercot_capacity_year_filter",
+                    )
+                with _ef3:
+                    _ercot_selected_security = st.multiselect(
+                        "Financial security",
+                        _ercot_security_options,
+                        default=_ercot_security_options,
+                        key="signal_ercot_capacity_security_filter",
+                    )
 
-                        _ercot_monthly = (
-                            _ercot_filtered.dropna(subset=["COD Month"])
-                            .groupby(["COD Month", "Fuel"], as_index=False)
+                _ercot_filtered = _ercot_all[
+                    _ercot_all["Fuel"].isin(_ercot_selected_fuels)
+                    & _ercot_all["COD Year"].isin(_ercot_selected_years)
+                    & _ercot_all["Financial Security"].isin(_ercot_selected_security)
+                ].copy()
+
+                if _ercot_filtered.empty:
+                    st.info("No records match the current filters. Select at least one fuel type, year and security status.")
+                else:
+                    _ercot_total_mw = float(_ercot_filtered["Capacity (MW)"].sum())
+                    _ercot_total_projects = int(len(_ercot_filtered))
+                    _ercot_fuel_totals = _ercot_filtered.groupby("Fuel", dropna=False)["Capacity (MW)"].sum().sort_values(ascending=False)
+                    _ercot_top_fuel = str(_ercot_fuel_totals.index[0]) if len(_ercot_fuel_totals) else "Not available"
+                    _ercot_security_yes = int((_ercot_filtered["Financial Security"].str.casefold() == "yes").sum())
+                    _ercot_security_yes_pct = _ercot_security_yes / _ercot_total_projects if _ercot_total_projects else 0
+
+                    _ek1, _ek2, _ek3, _ek4 = st.columns(4)
+                    _ek1.metric("Projects in current view", f"{_ercot_total_projects:,}")
+                    _ek2.metric("Planned capacity in view", f"{_ercot_total_mw / 1000:,.2f} GW")
+                    _ek3.metric("Largest fuel by capacity", _ercot_top_fuel, f"{_ercot_fuel_totals.iloc[0] / 1000:,.2f} GW")
+                    _ek4.metric("Financial security = Yes", f"{_ercot_security_yes:,}", f"{_ercot_security_yes_pct:.1%} of visible projects")
+
+                    st.markdown("##### Capacity mix and projected COD pipeline")
+                    _ec1, _ec2 = st.columns(2)
+                    with _ec1:
+                        _ercot_mix = (
+                            _ercot_filtered.groupby("Fuel", as_index=False)
                             .agg(**{"Capacity (MW)": ("Capacity (MW)", "sum"), "Projects": ("INR", "count")})
-                            .sort_values("COD Month")
+                            .sort_values("Capacity (MW)", ascending=False)
                         )
-                        if not _ercot_monthly.empty:
-                            _fig_ercot_monthly = px.bar(
-                                _ercot_monthly,
-                                x="COD Month",
-                                y="Capacity (MW)",
-                                color="Fuel",
-                                barmode="stack",
-                                title="Monthly planned COD capacity",
-                                color_discrete_sequence=["#E8392D", "#142B49", "#D99A2B", "#428A91"],
-                                hover_data={"Projects": True, "Capacity (MW)": ":,.2f"},
-                                template="plotly_white",
-                            )
-                            _fig_ercot_monthly.update_layout(yaxis_title="Planned capacity (MW)", xaxis_title="Projected COD month", legend_title_text="Fuel", xaxis_tickangle=-45, margin=dict(l=10, r=10, t=55, b=10))
-                            st.plotly_chart(_fig_ercot_monthly, use_container_width=True)
+                        _fig_ercot_mix = px.bar(
+                            _ercot_mix,
+                            x="Fuel",
+                            y="Capacity (MW)",
+                            text="Capacity (MW)",
+                            title="Planned capacity by fuel type",
+                            color="Fuel",
+                            color_discrete_sequence=["#E8392D", "#142B49", "#D99A2B", "#428A91"],
+                            hover_data={"Projects": True, "Capacity (MW)": ":,.2f"},
+                            template="plotly_white",
+                        )
+                        _fig_ercot_mix.update_traces(texttemplate="%{y:,.0f} MW", textposition="outside", cliponaxis=False)
+                        _fig_ercot_mix.update_layout(showlegend=False, yaxis_title="Planned capacity (MW)", xaxis_title="Fuel type", margin=dict(l=10, r=10, t=55, b=10))
+                        st.plotly_chart(_fig_ercot_mix, use_container_width=True)
 
-                        _ec3, _ec4 = st.columns(2)
-                        with _ec3:
-                            _ercot_security = (
-                                _ercot_filtered.groupby("Financial Security", as_index=False)
-                                .agg(**{"Projects": ("INR", "count"), "Capacity (MW)": ("Capacity (MW)", "sum")})
-                            )
-                            _fig_ercot_security = px.bar(
-                                _ercot_security,
-                                x="Financial Security",
-                                y="Projects",
-                                color="Financial Security",
-                                text="Projects",
-                                title="Project count by financial security status",
-                                color_discrete_map={"Yes": "#142B49", "No": "#E8392D", "Not reported": "#D99A2B"},
-                                hover_data={"Capacity (MW)": ":,.2f"},
-                                template="plotly_white",
-                            )
-                            _fig_ercot_security.update_layout(showlegend=False, xaxis_title="Financial security recorded", yaxis_title="Projects", margin=dict(l=10, r=10, t=55, b=10))
-                            st.plotly_chart(_fig_ercot_security, use_container_width=True)
+                    with _ec2:
+                        _ercot_annual = (
+                            _ercot_filtered.dropna(subset=["COD Year"])
+                            .groupby(["COD Year", "Fuel"], as_index=False)
+                            .agg(**{"Capacity (MW)": ("Capacity (MW)", "sum"), "Projects": ("INR", "count")})
+                        )
+                        _ercot_annual["COD Year"] = _ercot_annual["COD Year"].astype(int).astype(str)
+                        _fig_ercot_annual = px.bar(
+                            _ercot_annual,
+                            x="COD Year",
+                            y="Capacity (MW)",
+                            color="Fuel",
+                            barmode="stack",
+                            title="Capacity by projected COD year",
+                            color_discrete_sequence=["#E8392D", "#142B49", "#D99A2B", "#428A91"],
+                            hover_data={"Projects": True, "Capacity (MW)": ":,.2f"},
+                            template="plotly_white",
+                        )
+                        _fig_ercot_annual.update_layout(yaxis_title="Planned capacity (MW)", xaxis_title="Projected COD year", legend_title_text="Fuel", margin=dict(l=10, r=10, t=55, b=10))
+                        st.plotly_chart(_fig_ercot_annual, use_container_width=True)
 
-                        with _ec4:
-                            _ercot_counties = (
-                                _ercot_filtered.groupby("County", as_index=False)
-                                .agg(**{"Projects": ("INR", "count"), "Capacity (MW)": ("Capacity (MW)", "sum")})
-                                .nlargest(10, "Capacity (MW)")
-                                .sort_values("Capacity (MW)", ascending=True)
-                            )
-                            _fig_ercot_counties = px.bar(
-                                _ercot_counties,
-                                x="Capacity (MW)",
-                                y="County",
-                                orientation="h",
-                                text="Capacity (MW)",
-                                title="Top 10 counties by planned capacity",
-                                color_discrete_sequence=["#E8392D"],
-                                hover_data={"Projects": True, "Capacity (MW)": ":,.2f"},
-                                template="plotly_white",
-                            )
-                            _fig_ercot_counties.update_traces(texttemplate="%{x:,.0f} MW", textposition="outside", cliponaxis=False)
-                            _fig_ercot_counties.update_layout(showlegend=False, xaxis_title="Planned capacity (MW)", yaxis_title="County", margin=dict(l=10, r=60, t=55, b=10))
-                            st.plotly_chart(_fig_ercot_counties, use_container_width=True)
+                    _ercot_monthly = (
+                        _ercot_filtered.dropna(subset=["COD Month"])
+                        .groupby(["COD Month", "Fuel"], as_index=False)
+                        .agg(**{"Capacity (MW)": ("Capacity (MW)", "sum"), "Projects": ("INR", "count")})
+                        .sort_values("COD Month")
+                    )
+                    if not _ercot_monthly.empty:
+                        _fig_ercot_monthly = px.bar(
+                            _ercot_monthly,
+                            x="COD Month",
+                            y="Capacity (MW)",
+                            color="Fuel",
+                            barmode="stack",
+                            title="Monthly planned COD capacity",
+                            color_discrete_sequence=["#E8392D", "#142B49", "#D99A2B", "#428A91"],
+                            hover_data={"Projects": True, "Capacity (MW)": ":,.2f"},
+                            template="plotly_white",
+                        )
+                        _fig_ercot_monthly.update_layout(yaxis_title="Planned capacity (MW)", xaxis_title="Projected COD month", legend_title_text="Fuel", xaxis_tickangle=-45, margin=dict(l=10, r=10, t=55, b=10))
+                        st.plotly_chart(_fig_ercot_monthly, use_container_width=True)
 
-                        st.markdown("##### Key findings from the current selection")
-                        _ercot_insights = []
-                        if _ercot_total_mw > 0 and len(_ercot_fuel_totals):
-                            _ercot_share = float(_ercot_fuel_totals.iloc[0]) / _ercot_total_mw
-                            _ercot_insights.append(
-                                f"**Capacity leader:** {_ercot_top_fuel} represents {_ercot_share:.1%} of planned capacity in the filtered view."
-                            )
-                        _ercot_annual_totals = _ercot_filtered.dropna(subset=["COD Year"]).groupby("COD Year")["Capacity (MW)"].sum()
-                        if len(_ercot_annual_totals):
-                            _ercot_peak_year = int(_ercot_annual_totals.idxmax())
-                            _ercot_insights.append(
-                                f"**Largest projected COD year:** {_ercot_peak_year}, with {_ercot_annual_totals.max() / 1000:,.2f} GW currently listed."
-                            )
-                        _ercot_month_totals = _ercot_filtered.dropna(subset=["COD Month"]).groupby("COD Month")["Capacity (MW)"].sum()
-                        if len(_ercot_month_totals):
-                            _ercot_peak_month = str(_ercot_month_totals.idxmax())
-                            _ercot_insights.append(
-                                f"**Largest projected COD month:** {_ercot_peak_month}, with {_ercot_month_totals.max() / 1000:,.2f} GW currently listed."
-                            )
-                        _ercot_security_no = int((_ercot_filtered["Financial Security"].str.casefold() == "no").sum())
+                    _ec3, _ec4 = st.columns(2)
+                    with _ec3:
+                        _ercot_security = (
+                            _ercot_filtered.groupby("Financial Security", as_index=False)
+                            .agg(**{"Projects": ("INR", "count"), "Capacity (MW)": ("Capacity (MW)", "sum")})
+                        )
+                        _fig_ercot_security = px.bar(
+                            _ercot_security,
+                            x="Financial Security",
+                            y="Projects",
+                            color="Financial Security",
+                            text="Projects",
+                            title="Project count by financial security status",
+                            color_discrete_map={"Yes": "#142B49", "No": "#E8392D", "Not reported": "#D99A2B"},
+                            hover_data={"Capacity (MW)": ":,.2f"},
+                            template="plotly_white",
+                        )
+                        _fig_ercot_security.update_layout(showlegend=False, xaxis_title="Financial security recorded", yaxis_title="Projects", margin=dict(l=10, r=10, t=55, b=10))
+                        st.plotly_chart(_fig_ercot_security, use_container_width=True)
+
+                    with _ec4:
+                        _ercot_counties = (
+                            _ercot_filtered.groupby("County", as_index=False)
+                            .agg(**{"Projects": ("INR", "count"), "Capacity (MW)": ("Capacity (MW)", "sum")})
+                            .nlargest(10, "Capacity (MW)")
+                            .sort_values("Capacity (MW)", ascending=True)
+                        )
+                        _fig_ercot_counties = px.bar(
+                            _ercot_counties,
+                            x="Capacity (MW)",
+                            y="County",
+                            orientation="h",
+                            text="Capacity (MW)",
+                            title="Top 10 counties by planned capacity",
+                            color_discrete_sequence=["#E8392D"],
+                            hover_data={"Projects": True, "Capacity (MW)": ":,.2f"},
+                            template="plotly_white",
+                        )
+                        _fig_ercot_counties.update_traces(texttemplate="%{x:,.0f} MW", textposition="outside", cliponaxis=False)
+                        _fig_ercot_counties.update_layout(showlegend=False, xaxis_title="Planned capacity (MW)", yaxis_title="County", margin=dict(l=10, r=60, t=55, b=10))
+                        st.plotly_chart(_fig_ercot_counties, use_container_width=True)
+
+                    st.markdown("##### Key findings from the current selection")
+                    _ercot_insights = []
+                    if _ercot_total_mw > 0 and len(_ercot_fuel_totals):
+                        _ercot_share = float(_ercot_fuel_totals.iloc[0]) / _ercot_total_mw
                         _ercot_insights.append(
-                            f"**Financial security field:** {_ercot_security_yes:,} projects are marked Yes and {_ercot_security_no:,} are marked No in this view; these fields do not establish queue readiness or project viability."
+                            f"**Capacity leader:** {_ercot_top_fuel} represents {_ercot_share:.1%} of planned capacity in the filtered view."
                         )
-                        st.markdown("\n".join([f"- {item}" for item in _ercot_insights]))
-
-                        _ercot_table_columns = [
-                            "INR", "Project Name", "County", "Fuel", "Technology", "Capacity (MW)",
-                            "Projected COD", "IA Signed", "Financial Security",
-                        ]
-                        _ercot_detail = _ercot_filtered[_ercot_table_columns].sort_values("Capacity (MW)", ascending=False).copy()
-                        for _date_col in ["Projected COD", "IA Signed"]:
-                            _ercot_detail[_date_col] = _ercot_detail[_date_col].dt.strftime("%Y-%m-%d")
-                        st.markdown("##### Project records")
-                        st.caption("Records are sorted by listed capacity. Projected COD is the date in the workbook, not confirmation that a project reached commercial operation.")
-                        st.dataframe(_ercot_detail, use_container_width=True, hide_index=True, height=370)
-                        st.download_button(
-                            "Download filtered ERCOT capacity records (CSV)",
-                            data=_ercot_detail.to_csv(index=False).encode("utf-8"),
-                            file_name="ercot_planned_capacity_filtered.csv",
-                            mime="text/csv",
-                            key="signal_ercot_capacity_download",
+                    _ercot_annual_totals = _ercot_filtered.dropna(subset=["COD Year"]).groupby("COD Year")["Capacity (MW)"].sum()
+                    if len(_ercot_annual_totals):
+                        _ercot_peak_year = int(_ercot_annual_totals.idxmax())
+                        _ercot_insights.append(
+                            f"**Largest projected COD year:** {_ercot_peak_year}, with {_ercot_annual_totals.max() / 1000:,.2f} GW currently listed."
                         )
-
-                    st.warning(
-                        "Interpretation note: this is a September 2026 snapshot of planned capacity. Projected COD dates are projections and may be revised; "
-                        "dates earlier than the current date do not confirm actual operation. Listed project MW is not a measure of available grid headroom, "
-                        "deliverable interconnection capacity or approved transmission service."
+                    _ercot_month_totals = _ercot_filtered.dropna(subset=["COD Month"]).groupby("COD Month")["Capacity (MW)"].sum()
+                    if len(_ercot_month_totals):
+                        _ercot_peak_month = str(_ercot_month_totals.idxmax())
+                        _ercot_insights.append(
+                            f"**Largest projected COD month:** {_ercot_peak_month}, with {_ercot_month_totals.max() / 1000:,.2f} GW currently listed."
+                        )
+                    _ercot_security_no = int((_ercot_filtered["Financial Security"].str.casefold() == "no").sum())
+                    _ercot_insights.append(
+                        f"**Financial security field:** {_ercot_security_yes:,} projects are marked Yes and {_ercot_security_no:,} are marked No in this view; these fields do not establish queue readiness or project viability."
                     )
-                    st.caption(
-                        "Data source: uploaded workbook, sheets Wind Chart, Solar Chart, Battery Chart, Gas Combined Cycle Chart and Gas Other Chart; "
-                        "project fields begin in columns I:R. Four listed records have 0 MW in the source and are retained in project counts."
+                    st.markdown("\n".join([f"- {item}" for item in _ercot_insights]))
+
+                    _ercot_table_columns = [
+                        "INR", "Project Name", "County", "Fuel", "Technology", "Capacity (MW)",
+                        "Projected COD", "IA Signed", "Financial Security",
+                    ]
+                    _ercot_detail = _ercot_filtered[_ercot_table_columns].sort_values("Capacity (MW)", ascending=False).copy()
+                    for _date_col in ["Projected COD", "IA Signed"]:
+                        _ercot_detail[_date_col] = _ercot_detail[_date_col].dt.strftime("%Y-%m-%d")
+                    st.markdown("##### Project records")
+                    st.caption("Records are sorted by listed capacity. Projected COD is the date in the workbook, not confirmation that a project reached commercial operation.")
+                    st.dataframe(_ercot_detail, use_container_width=True, hide_index=True, height=370)
+                    st.download_button(
+                        "Download filtered ERCOT capacity records (CSV)",
+                        data=_ercot_detail.to_csv(index=False).encode("utf-8"),
+                        file_name="ercot_planned_capacity_filtered.csv",
+                        mime="text/csv",
+                        key="signal_ercot_capacity_download",
                     )
-                except Exception as _ercot_analysis_error:
-                    st.error(f"Could not analyze the ERCOT capacity workbook: {_ercot_analysis_error}")
-                    st.caption("Check that the workbook contains the expected five sheets and the project data columns in I:R.")
-        elif selected_iso.startswith("DEC") or selected_iso.startswith("DEP"):
-            # Native DEC / DEP POI workspace. Real capacity values are only shown
-            # when an authorized study dataset is loaded; no synthetic values are used.
-            from html import escape as _duke_escape
-            from folium.plugins import Fullscreen, MeasureControl
 
-            _duke_code = "DEC" if selected_iso.startswith("DEC") else "DEP"
-            _duke_name = "Duke Energy Carolinas" if _duke_code == "DEC" else "Duke Energy Progress"
-            _duke_default_center = [35.45, -80.85] if _duke_code == "DEC" else [35.72, -78.75]
-            _duke_poi_upload_key = f"signal_duke_poi_upload_{_duke_code}"
-            _duke_constraint_upload_key = f"signal_duke_constraint_upload_{_duke_code}"
-            _duke_coordinate_upload_key = f"signal_duke_coordinate_upload_{_duke_code}"
+                st.warning(
+                    "Interpretation note: this is a September 2026 snapshot of planned capacity. Projected COD dates are projections and may be revised; "
+                    "dates earlier than the current date do not confirm actual operation. Listed project MW is not a measure of available grid headroom, "
+                    "deliverable interconnection capacity or approved transmission service."
+                )
+                st.caption(
+                    "Data source: uploaded workbook, sheets Wind Chart, Solar Chart, Battery Chart, Gas Combined Cycle Chart and Gas Other Chart; "
+                    "project fields begin in columns I:R. Four listed records have 0 MW in the source and are retained in project counts."
+                )
+            except Exception as _ercot_analysis_error:
+                st.error(f"Could not analyze the ERCOT capacity workbook: {_ercot_analysis_error}")
+                st.caption("Check that the workbook contains the expected five sheets and the project data columns in I:R.")
+    elif selected_iso.startswith("DEC") or selected_iso.startswith("DEP"):
+        # Native DEC / DEP POI workspace. Real capacity values are only shown
+        # when an authorized study dataset is loaded; no synthetic values are used.
+        from html import escape as _duke_escape
+        from folium.plugins import Fullscreen, MeasureControl
 
-            # Keep input styling local to this workspace so other SIGNAL sections are unchanged.
-            st.markdown(f"""
-            <style>
-            .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
-            .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stNumberInput"] input,
-            .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stTextInput"] input {{
-                background:#fffdfb !important; color:#151515 !important; border-color:#d8d0c9 !important;
-            }}
-            .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stSelectbox"] div[data-baseweb="select"] span {{color:#151515 !important;}}
-            .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stFileUploader"] section {{background:#fffdfb !important;border:1px dashed #cfc5bd !important;}}
-            .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stFileUploader"] section, 
-            .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stFileUploader"] section * {{color:#343039 !important;}}
-            .duke-help-card {{border:1px solid #e7e0db;border-radius:14px;padding:14px 16px;background:#fffdfb;height:100%;}}
-            .duke-help-step {{font-size:11px;letter-spacing:1px;font-weight:800;color:#e8392d;text-transform:uppercase;}}
-            .duke-help-title {{font-size:15px;font-weight:750;color:#111827;margin:5px 0 4px;}}
-            .duke-help-copy {{font-size:13px;line-height:1.5;color:#5e5861;}}
-            .duke-status {{border:1px solid #e7e0db;border-radius:12px;padding:12px 14px;background:#fffdfb;color:#26222a;margin:7px 0 12px;}}
-            .duke-status-title {{font-weight:750;font-size:14px;color:#18151a;margin-bottom:3px;}}
-            .duke-muted {{font-size:12px;color:#6b6570;line-height:1.55;}}
-            </style>
-            """, unsafe_allow_html=True)
+        _duke_code = "DEC" if selected_iso.startswith("DEC") else "DEP"
+        _duke_name = "Duke Energy Carolinas" if _duke_code == "DEC" else "Duke Energy Progress"
+        _duke_default_center = [35.45, -80.85] if _duke_code == "DEC" else [35.72, -78.75]
+        _duke_poi_upload_key = f"signal_duke_poi_upload_{_duke_code}"
+        _duke_constraint_upload_key = f"signal_duke_constraint_upload_{_duke_code}"
+        _duke_coordinate_upload_key = f"signal_duke_coordinate_upload_{_duke_code}"
 
-            with st.container(key=f"duke_poi_workspace_{_duke_code.lower()}"):
+        # Keep input styling local to this workspace so other SIGNAL sections are unchanged.
+        st.markdown(f"""
+        <style>
+        .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+        .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stNumberInput"] input,
+        .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stTextInput"] input {{
+            background:#fffdfb !important; color:#151515 !important; border-color:#d8d0c9 !important;
+        }}
+        .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stSelectbox"] div[data-baseweb="select"] span {{color:#151515 !important;}}
+        .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stFileUploader"] section {{background:#fffdfb !important;border:1px dashed #cfc5bd !important;}}
+        .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stFileUploader"] section, 
+        .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stFileUploader"] section * {{color:#343039 !important;}}
+        .duke-help-card {{border:1px solid #e7e0db;border-radius:14px;padding:14px 16px;background:#fffdfb;height:100%;}}
+        .duke-help-step {{font-size:11px;letter-spacing:1px;font-weight:800;color:#e8392d;text-transform:uppercase;}}
+        .duke-help-title {{font-size:15px;font-weight:750;color:#111827;margin:5px 0 4px;}}
+        .duke-help-copy {{font-size:13px;line-height:1.5;color:#5e5861;}}
+        .duke-status {{border:1px solid #e7e0db;border-radius:12px;padding:12px 14px;background:#fffdfb;color:#26222a;margin:7px 0 12px;}}
+        .duke-status-title {{font-weight:750;font-size:14px;color:#18151a;margin-bottom:3px;}}
+        .duke-muted {{font-size:12px;color:#6b6570;line-height:1.55;}}
+        </style>
+        """, unsafe_allow_html=True)
+
+        with st.container(key=f"duke_poi_workspace_{_duke_code.lower()}"):
+            st.markdown(
+                f'''<div style="border:1px solid #e7e0db;border-radius:18px;padding:20px 22px;
+                background:linear-gradient(125deg,#fffdfb 0%,#f7f3f0 100%);margin:6px 0 15px;
+                box-shadow:0 8px 24px rgba(5,7,20,.045);">
+                  <div style="font-size:11px;letter-spacing:1.5px;font-weight:800;color:#e8392d;">SUNSTRIPE SELECT · INTERCONNECTION</div>
+                  <div style="font-size:27px;line-height:1.2;font-weight:800;color:#111827;margin-top:6px;">{_duke_code} POI Explorer</div>
+                  <div style="font-size:14px;color:#514b55;margin-top:4px;">{_duke_name}</div>
+                  <div style="font-size:14px;line-height:1.6;color:#5e5861;margin-top:10px;max-width:1000px;">
+                    Explore the utility region, inspect study POIs, compare reported capacity fields, and review monitored facility constraints.
+                    The base map works without a map key. Real study results appear only when source data is provided.
+                  </div>
+                </div>''',
+                unsafe_allow_html=True,
+            )
+
+            _duke_step_cols = st.columns(3, gap="medium")
+            _duke_step_specs = [
+                ("Step 1", "Choose a project", "Select a resource type and enter the intended injection or charging MW."),
+                ("Step 2", "Explore the map", "Zoom into a POI, click a marker, and use the colour legend to compare the selected study metric."),
+                ("Step 3", "Verify constraints", "Review the source's scenario, monitored facilities and contingencies before prioritising a site."),
+            ]
+            for _duke_col, (_duke_step, _duke_title, _duke_copy) in zip(_duke_step_cols, _duke_step_specs):
+                with _duke_col:
+                    st.markdown(
+                        f'<div class="duke-help-card"><div class="duke-help-step">{_duke_step}</div>'
+                        f'<div class="duke-help-title">{_duke_title}</div><div class="duke-help-copy">{_duke_copy}</div></div>',
+                        unsafe_allow_html=True,
+                    )
+
+            def _duke_norm_col(_value):
+                return re.sub(r"[^a-z0-9]", "", str(_value).lower())
+
+            def _duke_find_col(_frame, _exact=(), _contains=()):
+                if _frame is None or _frame.empty:
+                    return None
+                _columns = list(_frame.columns)
+                _by_norm = {_duke_norm_col(_column): _column for _column in _columns}
+                for _alias in _exact:
+                    if _duke_norm_col(_alias) in _by_norm:
+                        return _by_norm[_duke_norm_col(_alias)]
+                for _column in _columns:
+                    _normed = _duke_norm_col(_column)
+                    if any(_duke_norm_col(_term) in _normed for _term in _contains):
+                        return _column
+                return None
+
+            def _duke_read_uploaded_table(_upload, _sheet_name=None):
+                _suffix = Path(_upload.name).suffix.lower()
+                _bytes = _upload.getvalue()
+                if _suffix == ".csv":
+                    return pd.read_csv(io.BytesIO(_bytes))
+                if _suffix in {".xlsx", ".xls"}:
+                    _sheets = pd.read_excel(io.BytesIO(_bytes), sheet_name=None)
+                    if not _sheets:
+                        raise ValueError("The workbook has no readable worksheets.")
+                    if _sheet_name in _sheets:
+                        return _sheets[_sheet_name].copy()
+                    _first = next(iter(_sheets))
+                    return _sheets[_first].copy()
+                raise ValueError("Use CSV or Excel for tabular data.")
+
+            _duke_df = None
+            _duke_constraints_df = None
+            _duke_load_error = None
+            _duke_poi_geojson = None
+            _duke_workbook_sheets = {}
+            _duke_coord_lookup_df = None
+
+            _duke_expand_load = bool(st.session_state.get(_duke_poi_upload_key))
+            with st.expander("Load or update official POI study data", expanded=_duke_expand_load):
                 st.markdown(
-                    f'''<div style="border:1px solid #e7e0db;border-radius:18px;padding:20px 22px;
-                    background:linear-gradient(125deg,#fffdfb 0%,#f7f3f0 100%);margin:6px 0 15px;
-                    box-shadow:0 8px 24px rgba(5,7,20,.045);">
-                      <div style="font-size:11px;letter-spacing:1.5px;font-weight:800;color:#e8392d;">SUNSTRIPE SELECT · INTERCONNECTION</div>
-                      <div style="font-size:27px;line-height:1.2;font-weight:800;color:#111827;margin-top:6px;">{_duke_code} POI Explorer</div>
-                      <div style="font-size:14px;color:#514b55;margin-top:4px;">{_duke_name}</div>
-                      <div style="font-size:14px;line-height:1.6;color:#5e5861;margin-top:10px;max-width:1000px;">
-                        Explore the utility region, inspect study POIs, compare reported capacity fields, and review monitored facility constraints.
-                        The base map works without a map key. Real study results appear only when source data is provided.
-                      </div>
-                    </div>''',
+                    '<div class="duke-status"><div class="duke-status-title">No map key required</div>'
+                    '<div class="duke-muted">This upload is for the study data, not an API key. A base map alone cannot show Duke study capacity. '
+                    'Use an authorized POI export containing scenario values and geographic coordinates, or provide a separate coordinate lookup file.</div></div>',
+                    unsafe_allow_html=True,
+                )
+                _duke_poi_upload = st.file_uploader(
+                    "POI study data", type=["csv", "xlsx", "xls", "geojson", "json"],
+                    key=_duke_poi_upload_key,
+                    help="A GeoJSON with point geometries or a table with latitude and longitude is the most direct format.",
+                )
+
+                if _duke_poi_upload is not None:
+                    try:
+                        _duke_suffix = Path(_duke_poi_upload.name).suffix.lower()
+                        if _duke_suffix in {".geojson", ".json"}:
+                            _duke_poi_geojson = json.loads(_duke_poi_upload.getvalue().decode("utf-8-sig"))
+                            _duke_features = _duke_poi_geojson.get("features", []) if isinstance(_duke_poi_geojson, dict) else []
+                            _duke_geo_rows = []
+                            from shapely.geometry import shape as _duke_shape
+                            for _duke_i, _duke_feature in enumerate(_duke_features):
+                                _duke_row = dict(_duke_feature.get("properties") or {})
+                                _duke_geometry = _duke_feature.get("geometry")
+                                if not _duke_geometry:
+                                    continue
+                                _duke_geom_obj = _duke_shape(_duke_geometry)
+                                if _duke_geom_obj.is_empty:
+                                    continue
+                                _duke_point = _duke_geom_obj if _duke_geom_obj.geom_type == "Point" else _duke_geom_obj.representative_point()
+                                _duke_row["_sunstripe_map_lon"] = float(_duke_point.x)
+                                _duke_row["_sunstripe_map_lat"] = float(_duke_point.y)
+                                _duke_row.setdefault("Feature ID", _duke_feature.get("id", _duke_i + 1))
+                                _duke_geo_rows.append(_duke_row)
+                            _duke_df = pd.DataFrame(_duke_geo_rows)
+                            if _duke_df.empty:
+                                raise ValueError("No usable features were found in the GeoJSON.")
+                        elif _duke_suffix == ".csv":
+                            _duke_df = pd.read_csv(io.BytesIO(_duke_poi_upload.getvalue()))
+                        else:
+                            _duke_workbook_sheets = pd.read_excel(io.BytesIO(_duke_poi_upload.getvalue()), sheet_name=None)
+                            _duke_sheet_names = list(_duke_workbook_sheets.keys())
+                            if not _duke_sheet_names:
+                                raise ValueError("The workbook contains no readable worksheets.")
+                            _duke_sheet_norm = lambda _x: _duke_norm_col(_x)
+                            _duke_candidate_sheets = [
+                                _sheet for _sheet in _duke_sheet_names
+                                if any(_term in _duke_sheet_norm(_sheet) for _term in ("poi", "bus", "capacity", "heatmap"))
+                                and "constraint" not in _duke_sheet_norm(_sheet)
+                            ]
+                            _duke_default_sheet = _duke_candidate_sheets[0] if _duke_candidate_sheets else _duke_sheet_names[0]
+                            _duke_poi_sheet = st.selectbox(
+                                "Worksheet containing POI records", _duke_sheet_names,
+                                index=_duke_sheet_names.index(_duke_default_sheet), key=f"signal_duke_poi_sheet_{_duke_code}",
+                            )
+                            _duke_df = _duke_workbook_sheets[_duke_poi_sheet].copy()
+                            _duke_constraint_sheets = [
+                                _sheet for _sheet in _duke_sheet_names
+                                if "constraint" in _duke_sheet_norm(_sheet) or "monitoredfacility" in _duke_sheet_norm(_sheet)
+                            ]
+                            if _duke_constraint_sheets:
+                                _duke_constraint_sheet = st.selectbox(
+                                    "Worksheet containing constraints (optional)", _duke_constraint_sheets,
+                                    key=f"signal_duke_constraint_sheet_{_duke_code}",
+                                )
+                                _duke_constraints_df = _duke_workbook_sheets[_duke_constraint_sheet].copy()
+                    except Exception as _duke_exc:
+                        _duke_load_error = str(_duke_exc)
+
+                if _duke_load_error:
+                    st.error(f"Could not read the POI data file: {_duke_load_error}")
+
+                # If the POI table is not spatial, allow a join to a coordinate lookup keyed by bus or POI.
+                _duke_pre_lat = _duke_find_col(_duke_df, _exact=("latitude", "lat", "_sunstripe_map_lat"), _contains=("latitude", "latitudedegrees"))
+                _duke_pre_lon = _duke_find_col(_duke_df, _exact=("longitude", "lon", "lng", "_sunstripe_map_lon"), _contains=("longitude", "longitudedegrees"))
+                _duke_has_pre_coords = False
+                if _duke_df is not None and not _duke_df.empty and _duke_pre_lat and _duke_pre_lon:
+                    _duke_pre_lat_values = pd.to_numeric(_duke_df[_duke_pre_lat], errors="coerce")
+                    _duke_pre_lon_values = pd.to_numeric(_duke_df[_duke_pre_lon], errors="coerce")
+                    _duke_has_pre_coords = bool((
+                        _duke_pre_lat_values.between(-90, 90) & _duke_pre_lon_values.between(-180, 180)
+                    ).any())
+                if _duke_df is not None and not _duke_df.empty and not _duke_has_pre_coords:
+                    st.warning("This POI table has no usable map coordinates. Its study values can still be inspected, but map markers need latitude and longitude or a separate coordinate lookup.")
+                    _duke_coord_upload = st.file_uploader(
+                        "Optional POI coordinate lookup file", type=["csv", "xlsx", "xls"],
+                        key=_duke_coordinate_upload_key,
+                        help="Include a shared identifier such as Bus Number or POI Name plus Latitude and Longitude.",
+                    )
+                    if _duke_coord_upload is not None:
+                        try:
+                            _duke_coord_lookup_df = _duke_read_uploaded_table(_duke_coord_upload)
+                        except Exception as _duke_exc:
+                            st.error(f"Could not read the coordinate lookup: {_duke_exc}")
+
+                _duke_constraint_upload = st.file_uploader(
+                    "Optional separate monitored facility and contingency table", type=["csv", "xlsx", "xls"],
+                    key=_duke_constraint_upload_key,
+                )
+                if _duke_constraint_upload is not None:
+                    try:
+                        _duke_constraints_df = _duke_read_uploaded_table(_duke_constraint_upload)
+                    except Exception as _duke_exc:
+                        st.error(f"Could not read the constraints table: {_duke_exc}")
+
+                _duke_template = pd.DataFrame(columns=[
+                    "POI Name", "Bus Number", "Voltage (kV)", "Area", "Scenario",
+                    "Available Capacity (MW)", "Minimum Capacity (MW)", "Maximum Capacity (MW)", "Latitude", "Longitude",
+                ])
+                _duke_constraints_template = pd.DataFrame(columns=[
+                    "POI Name", "Bus Number", "Monitored Facility", "Contingency",
+                    "Available Capacity (MW)", "DFAX", "Before Loading (%)", "After Loading (%)",
+                ])
+                _duke_template_cols = st.columns(2)
+                _duke_template_cols[0].download_button(
+                    "Download POI column template", data=_duke_template.to_csv(index=False).encode("utf-8"),
+                    file_name=f"{_duke_code.lower()}_poi_data_template.csv", mime="text/csv",
+                    key=f"signal_duke_template_{_duke_code}",
+                )
+                _duke_template_cols[1].download_button(
+                    "Download constraints template", data=_duke_constraints_template.to_csv(index=False).encode("utf-8"),
+                    file_name=f"{_duke_code.lower()}_constraints_template.csv", mime="text/csv",
+                    key=f"signal_duke_constraints_template_{_duke_code}",
+                )
+
+            # Normalise the uploaded tables after the loader UI, keeping raw source fields intact.
+            _duke_lat_col = _duke_find_col(_duke_df, _exact=("latitude", "lat", "_sunstripe_map_lat"), _contains=("latitude", "latitudedegrees"))
+            _duke_lon_col = _duke_find_col(_duke_df, _exact=("longitude", "lon", "lng", "_sunstripe_map_lon"), _contains=("longitude", "longitudedegrees"))
+            _duke_name_col = _duke_find_col(_duke_df, _exact=("POI Name", "POI", "Bus Name", "Bus", "Substation", "Name", "Node", "Point Name", "Feature ID"), _contains=("poiname", "busname", "substationname", "pointofinterconnection"))
+            _duke_scenario_col = _duke_find_col(_duke_df, _exact=("Scenario", "Study Scenario", "Case"), _contains=("scenario", "studycase"))
+            _duke_voltage_col = _duke_find_col(_duke_df, _exact=("kV", "Voltage", "Voltage kV"), _contains=("voltage", "nomkv"))
+            _duke_area_col = _duke_find_col(_duke_df, _exact=("Area", "Zone", "County", "State"), _contains=("area", "zone"))
+            _duke_bus_col = _duke_find_col(_duke_df, _exact=("Bus Number", "Bus No", "Bus ID", "Bus"), _contains=("busnumber", "busid"))
+
+            # Join coordinate lookup on Bus Number first, then POI name, if the main table lacks coordinates.
+            if _duke_df is not None and not _duke_df.empty and not _duke_has_pre_coords and _duke_coord_lookup_df is not None and not _duke_coord_lookup_df.empty:
+                _duke_coord_lat_col = _duke_find_col(_duke_coord_lookup_df, _exact=("Latitude", "Lat"), _contains=("latitude", "latitudedegrees"))
+                _duke_coord_lon_col = _duke_find_col(_duke_coord_lookup_df, _exact=("Longitude", "Lon", "Lng"), _contains=("longitude", "longitudedegrees"))
+                _duke_main_key = _duke_bus_col or _duke_name_col
+                _duke_coord_key = _duke_find_col(_duke_coord_lookup_df, _exact=("Bus Number", "Bus No", "Bus ID", "POI Name", "POI", "Bus", "Name"), _contains=("busnumber", "busid", "poiname", "busname"))
+                if _duke_coord_lat_col and _duke_coord_lon_col and _duke_main_key and _duke_coord_key:
+                    _duke_lookup = _duke_coord_lookup_df.copy()
+                    _duke_lookup["_duke_join_key"] = _duke_lookup[_duke_coord_key].astype(str).str.strip().str.casefold()
+                    _duke_lookup = _duke_lookup.drop_duplicates("_duke_join_key").set_index("_duke_join_key")
+                    _duke_df = _duke_df.copy()
+                    _duke_df["_sunstripe_map_lat"] = _duke_df[_duke_main_key].astype(str).str.strip().str.casefold().map(pd.to_numeric(_duke_lookup[_duke_coord_lat_col], errors="coerce"))
+                    _duke_df["_sunstripe_map_lon"] = _duke_df[_duke_main_key].astype(str).str.strip().str.casefold().map(pd.to_numeric(_duke_lookup[_duke_coord_lon_col], errors="coerce"))
+                    _duke_lat_col, _duke_lon_col = "_sunstripe_map_lat", "_sunstripe_map_lon"
+
+            _duke_metric_columns = []
+            _duke_capacity_candidates = []
+            _duke_num_frame = pd.DataFrame()
+            if _duke_df is not None and not _duke_df.empty:
+                _duke_df = _duke_df.copy().reset_index(drop=True)
+                if _duke_lat_col and _duke_lon_col:
+                    _duke_df["_sunstripe_map_lat"] = pd.to_numeric(_duke_df[_duke_lat_col], errors="coerce")
+                    _duke_df["_sunstripe_map_lon"] = pd.to_numeric(_duke_df[_duke_lon_col], errors="coerce")
+                else:
+                    _duke_df["_sunstripe_map_lat"] = np.nan
+                    _duke_df["_sunstripe_map_lon"] = np.nan
+
+                _duke_valid_coords = _duke_df["_sunstripe_map_lat"].between(-90, 90) & _duke_df["_sunstripe_map_lon"].between(-180, 180)
+                # Don't let bus IDs, voltage, or coordinates become misleading heatmap metrics.
+                _duke_exclude_metric_tokens = ("latitude", "longitude", "busnumber", "busid", "objectid", "recordid", "zipcode", "postalcode", "voltage", "nomkv", "year", "month")
+                _duke_exact_identifier_columns = {"id", "uid", "objectid", "recordid", "facilityid", "projectid", "busid", "busnumber"}
+                for _duke_col in _duke_df.columns:
+                    _duke_normed = _duke_norm_col(_duke_col)
+                    if _duke_normed.startswith("sunstripe") or _duke_normed in _duke_exact_identifier_columns or any(_token in _duke_normed for _token in _duke_exclude_metric_tokens):
+                        continue
+                    _duke_numeric = pd.to_numeric(_duke_df[_duke_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
+                    if _duke_numeric.notna().sum() >= max(1, int(len(_duke_df) * 0.25)):
+                        _duke_metric_columns.append(_duke_col)
+                        _duke_num_frame[_duke_col] = _duke_numeric
+                _duke_capacity_candidates = [
+                    _column for _column in _duke_metric_columns
+                    if any(_term in _duke_norm_col(_column) for _term in ("availablecapacity", "availablemw", "mwavailable", "capacitymw", "capacity", "maximumcapacity", "maxcapacity"))
+                ]
+
+            _duke_metric_default = _duke_capacity_candidates[0] if _duke_capacity_candidates else (_duke_metric_columns[0] if _duke_metric_columns else None)
+
+            with st.container():
+                _duke_resource_col, _duke_mw_col = st.columns([1.2, 1], gap="medium")
+                with _duke_resource_col:
+                    _duke_resource = st.selectbox(
+                        "Resource type", ["Solar generation", "Wind generation", "Battery storage"],
+                        key=f"signal_duke_resource_{_duke_code}",
+                        help="For a battery, compare export and charging study cases separately when both are available in the source data.",
+                    )
+                with _duke_mw_col:
+                    _duke_injection_mw = st.number_input(
+                        "Project injection or charging size (MW)", min_value=0.0, max_value=10000.0,
+                        value=100.0, step=5.0, key=f"signal_duke_injection_{_duke_code}",
+                        help="Used only to compare the project size with a reported numeric field. It does not rerun a grid study.",
+                    )
+
+            _duke_resource_note = {
+                "Solar generation": "For solar, compare generation study cases and reported POI capacity. High capacity in one case does not guarantee the same result in another case.",
+                "Wind generation": "For wind, compare generation study cases and check nearby POIs plus the reported monitored facilities and contingencies.",
+                "Battery storage": "For storage, compare generation or export cases with charging or load cases separately. One number does not represent both directions of operation.",
+            }[_duke_resource]
+            st.caption(_duke_resource_note)
+
+            _duke_selected_scenario = "All scenarios"
+            if _duke_df is not None and not _duke_df.empty and _duke_scenario_col:
+                _duke_scenario_values = sorted(_duke_df[_duke_scenario_col].dropna().astype(str).unique().tolist())
+                _duke_scenario_options = ["All scenarios"] + _duke_scenario_values
+                _duke_scenario_signature = hashlib.sha1("|".join(_duke_scenario_options).encode("utf-8")).hexdigest()[:8]
+                _duke_default_scenario = next((s for s in _duke_scenario_options if s != "All scenarios" and (("generation" in s.lower()) if _duke_resource != "Battery storage" else any(t in s.lower() for t in ("generation", "charge", "load")))), "All scenarios")
+                _duke_filter_col1, _duke_filter_col2 = st.columns([1.2, 1.2], gap="medium")
+                with _duke_filter_col1:
+                    _duke_selected_scenario = st.selectbox(
+                        "Study scenario", _duke_scenario_options,
+                        index=_duke_scenario_options.index(_duke_default_scenario),
+                        key=f"signal_duke_scenario_v2_{_duke_code}_{_duke_scenario_signature}",
+                        help="The options are taken from the uploaded study data. No scenarios are fabricated.",
+                    )
+                with _duke_filter_col2:
+                    _duke_metric_options = ["No colour shading"] + _duke_metric_columns
+                    _duke_metric_signature = hashlib.sha1("|".join(_duke_metric_options).encode("utf-8")).hexdigest()[:8]
+                    _duke_metric_index = 1 + _duke_metric_columns.index(_duke_metric_default) if _duke_metric_default in _duke_metric_columns else 0
+                    _duke_metric_choice = st.selectbox(
+                        "Colour POIs by", _duke_metric_options, index=_duke_metric_index,
+                        key=f"signal_duke_metric_v2_{_duke_code}_{_duke_metric_signature}",
+                        help="Numeric fields come from the source file. Bus identifiers and voltage columns are excluded.",
+                    )
+                    _duke_metric_col = None if _duke_metric_choice == "No colour shading" else _duke_metric_choice
+            elif _duke_df is not None and not _duke_df.empty:
+                _duke_filter_col1, _duke_filter_col2 = st.columns([1.2, 1.2], gap="medium")
+                with _duke_filter_col1:
+                    st.markdown('<div class="duke-status"><div class="duke-status-title">Single scenario file</div><div class="duke-muted">No scenario column was found. The map will display all records in this file.</div></div>', unsafe_allow_html=True)
+                with _duke_filter_col2:
+                    _duke_metric_options = ["No colour shading"] + _duke_metric_columns
+                    _duke_metric_signature = hashlib.sha1("|".join(_duke_metric_options).encode("utf-8")).hexdigest()[:8]
+                    _duke_metric_index = 1 + _duke_metric_columns.index(_duke_metric_default) if _duke_metric_default in _duke_metric_columns else 0
+                    _duke_metric_choice = st.selectbox(
+                        "Colour POIs by", _duke_metric_options, index=_duke_metric_index,
+                        key=f"signal_duke_metric_v2_{_duke_code}_{_duke_metric_signature}",
+                        help="Numeric fields come from the source file. Bus identifiers and voltage columns are excluded.",
+                    )
+                    _duke_metric_col = None if _duke_metric_choice == "No colour shading" else _duke_metric_choice
+            else:
+                _duke_metric_col = None
+                st.markdown(
+                    '<div class="duke-status"><div class="duke-status-title">Study data not loaded</div>'
+                    '<div class="duke-muted">The map below is a regional geography view only. No POI markers or capacity values are shown until an authorized study dataset is loaded. This is not asking for an API key.</div></div>',
                     unsafe_allow_html=True,
                 )
 
-                _duke_step_cols = st.columns(3, gap="medium")
-                _duke_step_specs = [
-                    ("Step 1", "Choose a project", "Select a resource type and enter the intended injection or charging MW."),
-                    ("Step 2", "Explore the map", "Zoom into a POI, click a marker, and use the colour legend to compare the selected study metric."),
-                    ("Step 3", "Verify constraints", "Review the source's scenario, monitored facilities and contingencies before prioritising a site."),
-                ]
-                for _duke_col, (_duke_step, _duke_title, _duke_copy) in zip(_duke_step_cols, _duke_step_specs):
-                    with _duke_col:
-                        st.markdown(
-                            f'<div class="duke-help-card"><div class="duke-help-step">{_duke_step}</div>'
-                            f'<div class="duke-help-title">{_duke_title}</div><div class="duke-help-copy">{_duke_copy}</div></div>',
-                            unsafe_allow_html=True,
-                        )
+            _duke_search = st.text_input(
+                "Search POI, bus, or area", placeholder="Type a POI name, bus number, or area",
+                key=f"signal_duke_search_{_duke_code}",
+            ) if _duke_df is not None and not _duke_df.empty else ""
+            _duke_only_meets = False
+            if _duke_metric_col and _duke_df is not None and not _duke_df.empty:
+                _duke_only_meets = st.checkbox(
+                    "Show only records whose selected reported metric is at least my project MW",
+                    value=False, key=f"signal_duke_only_meets_{_duke_code}",
+                    help="A numeric screen only. It is not a confirmation of interconnection feasibility.",
+                )
 
-                def _duke_norm_col(_value):
-                    return re.sub(r"[^a-z0-9]", "", str(_value).lower())
-
-                def _duke_find_col(_frame, _exact=(), _contains=()):
-                    if _frame is None or _frame.empty:
-                        return None
-                    _columns = list(_frame.columns)
-                    _by_norm = {_duke_norm_col(_column): _column for _column in _columns}
-                    for _alias in _exact:
-                        if _duke_norm_col(_alias) in _by_norm:
-                            return _by_norm[_duke_norm_col(_alias)]
-                    for _column in _columns:
-                        _normed = _duke_norm_col(_column)
-                        if any(_duke_norm_col(_term) in _normed for _term in _contains):
-                            return _column
-                    return None
-
-                def _duke_read_uploaded_table(_upload, _sheet_name=None):
-                    _suffix = Path(_upload.name).suffix.lower()
-                    _bytes = _upload.getvalue()
-                    if _suffix == ".csv":
-                        return pd.read_csv(io.BytesIO(_bytes))
-                    if _suffix in {".xlsx", ".xls"}:
-                        _sheets = pd.read_excel(io.BytesIO(_bytes), sheet_name=None)
-                        if not _sheets:
-                            raise ValueError("The workbook has no readable worksheets.")
-                        if _sheet_name in _sheets:
-                            return _sheets[_sheet_name].copy()
-                        _first = next(iter(_sheets))
-                        return _sheets[_first].copy()
-                    raise ValueError("Use CSV or Excel for tabular data.")
-
-                _duke_df = None
-                _duke_constraints_df = None
-                _duke_load_error = None
-                _duke_poi_geojson = None
-                _duke_workbook_sheets = {}
-                _duke_coord_lookup_df = None
-
-                _duke_expand_load = bool(st.session_state.get(_duke_poi_upload_key))
-                with st.expander("Load or update official POI study data", expanded=_duke_expand_load):
-                    st.markdown(
-                        '<div class="duke-status"><div class="duke-status-title">No map key required</div>'
-                        '<div class="duke-muted">This upload is for the study data, not an API key. A base map alone cannot show Duke study capacity. '
-                        'Use an authorized POI export containing scenario values and geographic coordinates, or provide a separate coordinate lookup file.</div></div>',
-                        unsafe_allow_html=True,
+            _duke_filtered = _duke_df.copy() if _duke_df is not None else pd.DataFrame()
+            if not _duke_filtered.empty:
+                if _duke_scenario_col and _duke_selected_scenario != "All scenarios":
+                    _duke_filtered = _duke_filtered[_duke_filtered[_duke_scenario_col].astype(str) == _duke_selected_scenario].copy()
+                if _duke_search.strip():
+                    _duke_search_mask = _duke_filtered.astype(str).apply(
+                        lambda _column: _column.str.contains(_duke_search.strip(), case=False, na=False, regex=False)
+                    ).any(axis=1)
+                    _duke_filtered = _duke_filtered[_duke_search_mask].copy()
+                if _duke_metric_col:
+                    _duke_filtered["_sunstripe_metric_num"] = pd.to_numeric(
+                        _duke_filtered[_duke_metric_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce"
                     )
-                    _duke_poi_upload = st.file_uploader(
-                        "POI study data", type=["csv", "xlsx", "xls", "geojson", "json"],
-                        key=_duke_poi_upload_key,
-                        help="A GeoJSON with point geometries or a table with latitude and longitude is the most direct format.",
-                    )
+                    if _duke_only_meets and _duke_injection_mw > 0:
+                        _duke_filtered = _duke_filtered[_duke_filtered["_sunstripe_metric_num"] >= _duke_injection_mw].copy()
+                _duke_filtered = _duke_filtered.reset_index(drop=True)
+                _duke_filtered["_sunstripe_display_name"] = (
+                    _duke_filtered[_duke_name_col].fillna("").astype(str).str.strip() if _duke_name_col else ""
+                )
+                _duke_filtered.loc[_duke_filtered["_sunstripe_display_name"].eq(""), "_sunstripe_display_name"] = _duke_filtered.apply(
+                    lambda _row: f"POI {_row.name + 1}", axis=1
+                )
 
-                    if _duke_poi_upload is not None:
-                        try:
-                            _duke_suffix = Path(_duke_poi_upload.name).suffix.lower()
-                            if _duke_suffix in {".geojson", ".json"}:
-                                _duke_poi_geojson = json.loads(_duke_poi_upload.getvalue().decode("utf-8-sig"))
-                                _duke_features = _duke_poi_geojson.get("features", []) if isinstance(_duke_poi_geojson, dict) else []
-                                _duke_geo_rows = []
-                                from shapely.geometry import shape as _duke_shape
-                                for _duke_i, _duke_feature in enumerate(_duke_features):
-                                    _duke_row = dict(_duke_feature.get("properties") or {})
-                                    _duke_geometry = _duke_feature.get("geometry")
-                                    if not _duke_geometry:
-                                        continue
-                                    _duke_geom_obj = _duke_shape(_duke_geometry)
-                                    if _duke_geom_obj.is_empty:
-                                        continue
-                                    _duke_point = _duke_geom_obj if _duke_geom_obj.geom_type == "Point" else _duke_geom_obj.representative_point()
-                                    _duke_row["_sunstripe_map_lon"] = float(_duke_point.x)
-                                    _duke_row["_sunstripe_map_lat"] = float(_duke_point.y)
-                                    _duke_row.setdefault("Feature ID", _duke_feature.get("id", _duke_i + 1))
-                                    _duke_geo_rows.append(_duke_row)
-                                _duke_df = pd.DataFrame(_duke_geo_rows)
-                                if _duke_df.empty:
-                                    raise ValueError("No usable features were found in the GeoJSON.")
-                            elif _duke_suffix == ".csv":
-                                _duke_df = pd.read_csv(io.BytesIO(_duke_poi_upload.getvalue()))
-                            else:
-                                _duke_workbook_sheets = pd.read_excel(io.BytesIO(_duke_poi_upload.getvalue()), sheet_name=None)
-                                _duke_sheet_names = list(_duke_workbook_sheets.keys())
-                                if not _duke_sheet_names:
-                                    raise ValueError("The workbook contains no readable worksheets.")
-                                _duke_sheet_norm = lambda _x: _duke_norm_col(_x)
-                                _duke_candidate_sheets = [
-                                    _sheet for _sheet in _duke_sheet_names
-                                    if any(_term in _duke_sheet_norm(_sheet) for _term in ("poi", "bus", "capacity", "heatmap"))
-                                    and "constraint" not in _duke_sheet_norm(_sheet)
-                                ]
-                                _duke_default_sheet = _duke_candidate_sheets[0] if _duke_candidate_sheets else _duke_sheet_names[0]
-                                _duke_poi_sheet = st.selectbox(
-                                    "Worksheet containing POI records", _duke_sheet_names,
-                                    index=_duke_sheet_names.index(_duke_default_sheet), key=f"signal_duke_poi_sheet_{_duke_code}",
-                                )
-                                _duke_df = _duke_workbook_sheets[_duke_poi_sheet].copy()
-                                _duke_constraint_sheets = [
-                                    _sheet for _sheet in _duke_sheet_names
-                                    if "constraint" in _duke_sheet_norm(_sheet) or "monitoredfacility" in _duke_sheet_norm(_sheet)
-                                ]
-                                if _duke_constraint_sheets:
-                                    _duke_constraint_sheet = st.selectbox(
-                                        "Worksheet containing constraints (optional)", _duke_constraint_sheets,
-                                        key=f"signal_duke_constraint_sheet_{_duke_code}",
-                                    )
-                                    _duke_constraints_df = _duke_workbook_sheets[_duke_constraint_sheet].copy()
-                        except Exception as _duke_exc:
-                            _duke_load_error = str(_duke_exc)
+            _duke_map_rows = pd.DataFrame()
+            if not _duke_filtered.empty:
+                _duke_map_rows = _duke_filtered[
+                    _duke_filtered["_sunstripe_map_lat"].between(-90, 90)
+                    & _duke_filtered["_sunstripe_map_lon"].between(-180, 180)
+                ].copy()
+            _duke_has_mappable_rows = not _duke_map_rows.empty
 
-                    if _duke_load_error:
-                        st.error(f"Could not read the POI data file: {_duke_load_error}")
-
-                    # If the POI table is not spatial, allow a join to a coordinate lookup keyed by bus or POI.
-                    _duke_pre_lat = _duke_find_col(_duke_df, _exact=("latitude", "lat", "_sunstripe_map_lat"), _contains=("latitude", "latitudedegrees"))
-                    _duke_pre_lon = _duke_find_col(_duke_df, _exact=("longitude", "lon", "lng", "_sunstripe_map_lon"), _contains=("longitude", "longitudedegrees"))
-                    _duke_has_pre_coords = False
-                    if _duke_df is not None and not _duke_df.empty and _duke_pre_lat and _duke_pre_lon:
-                        _duke_pre_lat_values = pd.to_numeric(_duke_df[_duke_pre_lat], errors="coerce")
-                        _duke_pre_lon_values = pd.to_numeric(_duke_df[_duke_pre_lon], errors="coerce")
-                        _duke_has_pre_coords = bool((
-                            _duke_pre_lat_values.between(-90, 90) & _duke_pre_lon_values.between(-180, 180)
-                        ).any())
-                    if _duke_df is not None and not _duke_df.empty and not _duke_has_pre_coords:
-                        st.warning("This POI table has no usable map coordinates. Its study values can still be inspected, but map markers need latitude and longitude or a separate coordinate lookup.")
-                        _duke_coord_upload = st.file_uploader(
-                            "Optional POI coordinate lookup file", type=["csv", "xlsx", "xls"],
-                            key=_duke_coordinate_upload_key,
-                            help="Include a shared identifier such as Bus Number or POI Name plus Latitude and Longitude.",
-                        )
-                        if _duke_coord_upload is not None:
-                            try:
-                                _duke_coord_lookup_df = _duke_read_uploaded_table(_duke_coord_upload)
-                            except Exception as _duke_exc:
-                                st.error(f"Could not read the coordinate lookup: {_duke_exc}")
-
-                    _duke_constraint_upload = st.file_uploader(
-                        "Optional separate monitored facility and contingency table", type=["csv", "xlsx", "xls"],
-                        key=_duke_constraint_upload_key,
-                    )
-                    if _duke_constraint_upload is not None:
-                        try:
-                            _duke_constraints_df = _duke_read_uploaded_table(_duke_constraint_upload)
-                        except Exception as _duke_exc:
-                            st.error(f"Could not read the constraints table: {_duke_exc}")
-
-                    _duke_template = pd.DataFrame(columns=[
-                        "POI Name", "Bus Number", "Voltage (kV)", "Area", "Scenario",
-                        "Available Capacity (MW)", "Minimum Capacity (MW)", "Maximum Capacity (MW)", "Latitude", "Longitude",
-                    ])
-                    _duke_constraints_template = pd.DataFrame(columns=[
-                        "POI Name", "Bus Number", "Monitored Facility", "Contingency",
-                        "Available Capacity (MW)", "DFAX", "Before Loading (%)", "After Loading (%)",
-                    ])
-                    _duke_template_cols = st.columns(2)
-                    _duke_template_cols[0].download_button(
-                        "Download POI column template", data=_duke_template.to_csv(index=False).encode("utf-8"),
-                        file_name=f"{_duke_code.lower()}_poi_data_template.csv", mime="text/csv",
-                        key=f"signal_duke_template_{_duke_code}",
-                    )
-                    _duke_template_cols[1].download_button(
-                        "Download constraints template", data=_duke_constraints_template.to_csv(index=False).encode("utf-8"),
-                        file_name=f"{_duke_code.lower()}_constraints_template.csv", mime="text/csv",
-                        key=f"signal_duke_constraints_template_{_duke_code}",
-                    )
-
-                # Normalise the uploaded tables after the loader UI, keeping raw source fields intact.
-                _duke_lat_col = _duke_find_col(_duke_df, _exact=("latitude", "lat", "_sunstripe_map_lat"), _contains=("latitude", "latitudedegrees"))
-                _duke_lon_col = _duke_find_col(_duke_df, _exact=("longitude", "lon", "lng", "_sunstripe_map_lon"), _contains=("longitude", "longitudedegrees"))
-                _duke_name_col = _duke_find_col(_duke_df, _exact=("POI Name", "POI", "Bus Name", "Bus", "Substation", "Name", "Node", "Point Name", "Feature ID"), _contains=("poiname", "busname", "substationname", "pointofinterconnection"))
-                _duke_scenario_col = _duke_find_col(_duke_df, _exact=("Scenario", "Study Scenario", "Case"), _contains=("scenario", "studycase"))
-                _duke_voltage_col = _duke_find_col(_duke_df, _exact=("kV", "Voltage", "Voltage kV"), _contains=("voltage", "nomkv"))
-                _duke_area_col = _duke_find_col(_duke_df, _exact=("Area", "Zone", "County", "State"), _contains=("area", "zone"))
-                _duke_bus_col = _duke_find_col(_duke_df, _exact=("Bus Number", "Bus No", "Bus ID", "Bus"), _contains=("busnumber", "busid"))
-
-                # Join coordinate lookup on Bus Number first, then POI name, if the main table lacks coordinates.
-                if _duke_df is not None and not _duke_df.empty and not _duke_has_pre_coords and _duke_coord_lookup_df is not None and not _duke_coord_lookup_df.empty:
-                    _duke_coord_lat_col = _duke_find_col(_duke_coord_lookup_df, _exact=("Latitude", "Lat"), _contains=("latitude", "latitudedegrees"))
-                    _duke_coord_lon_col = _duke_find_col(_duke_coord_lookup_df, _exact=("Longitude", "Lon", "Lng"), _contains=("longitude", "longitudedegrees"))
-                    _duke_main_key = _duke_bus_col or _duke_name_col
-                    _duke_coord_key = _duke_find_col(_duke_coord_lookup_df, _exact=("Bus Number", "Bus No", "Bus ID", "POI Name", "POI", "Bus", "Name"), _contains=("busnumber", "busid", "poiname", "busname"))
-                    if _duke_coord_lat_col and _duke_coord_lon_col and _duke_main_key and _duke_coord_key:
-                        _duke_lookup = _duke_coord_lookup_df.copy()
-                        _duke_lookup["_duke_join_key"] = _duke_lookup[_duke_coord_key].astype(str).str.strip().str.casefold()
-                        _duke_lookup = _duke_lookup.drop_duplicates("_duke_join_key").set_index("_duke_join_key")
-                        _duke_df = _duke_df.copy()
-                        _duke_df["_sunstripe_map_lat"] = _duke_df[_duke_main_key].astype(str).str.strip().str.casefold().map(pd.to_numeric(_duke_lookup[_duke_coord_lat_col], errors="coerce"))
-                        _duke_df["_sunstripe_map_lon"] = _duke_df[_duke_main_key].astype(str).str.strip().str.casefold().map(pd.to_numeric(_duke_lookup[_duke_coord_lon_col], errors="coerce"))
-                        _duke_lat_col, _duke_lon_col = "_sunstripe_map_lat", "_sunstripe_map_lon"
-
-                _duke_metric_columns = []
-                _duke_capacity_candidates = []
-                _duke_num_frame = pd.DataFrame()
-                if _duke_df is not None and not _duke_df.empty:
-                    _duke_df = _duke_df.copy().reset_index(drop=True)
-                    if _duke_lat_col and _duke_lon_col:
-                        _duke_df["_sunstripe_map_lat"] = pd.to_numeric(_duke_df[_duke_lat_col], errors="coerce")
-                        _duke_df["_sunstripe_map_lon"] = pd.to_numeric(_duke_df[_duke_lon_col], errors="coerce")
-                    else:
-                        _duke_df["_sunstripe_map_lat"] = np.nan
-                        _duke_df["_sunstripe_map_lon"] = np.nan
-
-                    _duke_valid_coords = _duke_df["_sunstripe_map_lat"].between(-90, 90) & _duke_df["_sunstripe_map_lon"].between(-180, 180)
-                    # Don't let bus IDs, voltage, or coordinates become misleading heatmap metrics.
-                    _duke_exclude_metric_tokens = ("latitude", "longitude", "busnumber", "busid", "objectid", "recordid", "zipcode", "postalcode", "voltage", "nomkv", "year", "month")
-                    _duke_exact_identifier_columns = {"id", "uid", "objectid", "recordid", "facilityid", "projectid", "busid", "busnumber"}
-                    for _duke_col in _duke_df.columns:
-                        _duke_normed = _duke_norm_col(_duke_col)
-                        if _duke_normed.startswith("sunstripe") or _duke_normed in _duke_exact_identifier_columns or any(_token in _duke_normed for _token in _duke_exclude_metric_tokens):
-                            continue
-                        _duke_numeric = pd.to_numeric(_duke_df[_duke_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
-                        if _duke_numeric.notna().sum() >= max(1, int(len(_duke_df) * 0.25)):
-                            _duke_metric_columns.append(_duke_col)
-                            _duke_num_frame[_duke_col] = _duke_numeric
-                    _duke_capacity_candidates = [
-                        _column for _column in _duke_metric_columns
-                        if any(_term in _duke_norm_col(_column) for _term in ("availablecapacity", "availablemw", "mwavailable", "capacitymw", "capacity", "maximumcapacity", "maxcapacity"))
-                    ]
-
-                _duke_metric_default = _duke_capacity_candidates[0] if _duke_capacity_candidates else (_duke_metric_columns[0] if _duke_metric_columns else None)
-
-                with st.container():
-                    _duke_resource_col, _duke_mw_col = st.columns([1.2, 1], gap="medium")
-                    with _duke_resource_col:
-                        _duke_resource = st.selectbox(
-                            "Resource type", ["Solar generation", "Wind generation", "Battery storage"],
-                            key=f"signal_duke_resource_{_duke_code}",
-                            help="For a battery, compare export and charging study cases separately when both are available in the source data.",
-                        )
-                    with _duke_mw_col:
-                        _duke_injection_mw = st.number_input(
-                            "Project injection or charging size (MW)", min_value=0.0, max_value=10000.0,
-                            value=100.0, step=5.0, key=f"signal_duke_injection_{_duke_code}",
-                            help="Used only to compare the project size with a reported numeric field. It does not rerun a grid study.",
-                        )
-
-                _duke_resource_note = {
-                    "Solar generation": "For solar, compare generation study cases and reported POI capacity. High capacity in one case does not guarantee the same result in another case.",
-                    "Wind generation": "For wind, compare generation study cases and check nearby POIs plus the reported monitored facilities and contingencies.",
-                    "Battery storage": "For storage, compare generation or export cases with charging or load cases separately. One number does not represent both directions of operation.",
-                }[_duke_resource]
-                st.caption(_duke_resource_note)
-
-                _duke_selected_scenario = "All scenarios"
-                if _duke_df is not None and not _duke_df.empty and _duke_scenario_col:
-                    _duke_scenario_values = sorted(_duke_df[_duke_scenario_col].dropna().astype(str).unique().tolist())
-                    _duke_scenario_options = ["All scenarios"] + _duke_scenario_values
-                    _duke_scenario_signature = hashlib.sha1("|".join(_duke_scenario_options).encode("utf-8")).hexdigest()[:8]
-                    _duke_default_scenario = next((s for s in _duke_scenario_options if s != "All scenarios" and (("generation" in s.lower()) if _duke_resource != "Battery storage" else any(t in s.lower() for t in ("generation", "charge", "load")))), "All scenarios")
-                    _duke_filter_col1, _duke_filter_col2 = st.columns([1.2, 1.2], gap="medium")
-                    with _duke_filter_col1:
-                        _duke_selected_scenario = st.selectbox(
-                            "Study scenario", _duke_scenario_options,
-                            index=_duke_scenario_options.index(_duke_default_scenario),
-                            key=f"signal_duke_scenario_v2_{_duke_code}_{_duke_scenario_signature}",
-                            help="The options are taken from the uploaded study data. No scenarios are fabricated.",
-                        )
-                    with _duke_filter_col2:
-                        _duke_metric_options = ["No colour shading"] + _duke_metric_columns
-                        _duke_metric_signature = hashlib.sha1("|".join(_duke_metric_options).encode("utf-8")).hexdigest()[:8]
-                        _duke_metric_index = 1 + _duke_metric_columns.index(_duke_metric_default) if _duke_metric_default in _duke_metric_columns else 0
-                        _duke_metric_choice = st.selectbox(
-                            "Colour POIs by", _duke_metric_options, index=_duke_metric_index,
-                            key=f"signal_duke_metric_v2_{_duke_code}_{_duke_metric_signature}",
-                            help="Numeric fields come from the source file. Bus identifiers and voltage columns are excluded.",
-                        )
-                        _duke_metric_col = None if _duke_metric_choice == "No colour shading" else _duke_metric_choice
-                elif _duke_df is not None and not _duke_df.empty:
-                    _duke_filter_col1, _duke_filter_col2 = st.columns([1.2, 1.2], gap="medium")
-                    with _duke_filter_col1:
-                        st.markdown('<div class="duke-status"><div class="duke-status-title">Single scenario file</div><div class="duke-muted">No scenario column was found. The map will display all records in this file.</div></div>', unsafe_allow_html=True)
-                    with _duke_filter_col2:
-                        _duke_metric_options = ["No colour shading"] + _duke_metric_columns
-                        _duke_metric_signature = hashlib.sha1("|".join(_duke_metric_options).encode("utf-8")).hexdigest()[:8]
-                        _duke_metric_index = 1 + _duke_metric_columns.index(_duke_metric_default) if _duke_metric_default in _duke_metric_columns else 0
-                        _duke_metric_choice = st.selectbox(
-                            "Colour POIs by", _duke_metric_options, index=_duke_metric_index,
-                            key=f"signal_duke_metric_v2_{_duke_code}_{_duke_metric_signature}",
-                            help="Numeric fields come from the source file. Bus identifiers and voltage columns are excluded.",
-                        )
-                        _duke_metric_col = None if _duke_metric_choice == "No colour shading" else _duke_metric_choice
+            if not _duke_filtered.empty:
+                _duke_map_cols = st.columns(3, gap="small")
+                _duke_map_cols[0].metric("POI records", f"{len(_duke_filtered):,}")
+                _duke_map_cols[1].metric("POIs mapped", f"{len(_duke_map_rows):,}")
+                if _duke_metric_col:
+                    _duke_vals = pd.to_numeric(_duke_filtered[_duke_metric_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce").dropna()
+                    _duke_map_cols[2].metric("Median reported value", f"{_duke_vals.median():,.2f}" if not _duke_vals.empty else "Not reported", help=f"Source field: {_duke_metric_col}")
                 else:
-                    _duke_metric_col = None
-                    st.markdown(
-                        '<div class="duke-status"><div class="duke-status-title">Study data not loaded</div>'
-                        '<div class="duke-muted">The map below is a regional geography view only. No POI markers or capacity values are shown until an authorized study dataset is loaded. This is not asking for an API key.</div></div>',
-                        unsafe_allow_html=True,
+                    _duke_map_cols[2].metric("Project size", f"{_duke_injection_mw:,.0f} MW")
+
+                if _duke_has_mappable_rows:
+                    _duke_focus_options = [-1] + list(range(len(_duke_map_rows)))
+                    _duke_focus_signature = hashlib.sha1(
+                        "|".join(
+                            f"{row.get('_sunstripe_display_name','')}:{row.get('_sunstripe_map_lat','')}:{row.get('_sunstripe_map_lon','')}"
+                            for _, row in _duke_map_rows.iterrows()
+                        ).encode("utf-8")
+                    ).hexdigest()[:8]
+                    _duke_focus_idx = st.selectbox(
+                        "Focus map on", _duke_focus_options,
+                        format_func=lambda _idx: "All POIs · fit to all locations" if _idx == -1 else str(_duke_map_rows.iloc[_idx]["_sunstripe_display_name"]),
+                        key=f"signal_duke_selected_poi_v2_{_duke_code}_{_duke_focus_signature}",
+                        help="The default shows all mappable POIs. Choose one record to zoom in and inspect its details.",
                     )
-
-                _duke_search = st.text_input(
-                    "Search POI, bus, or area", placeholder="Type a POI name, bus number, or area",
-                    key=f"signal_duke_search_{_duke_code}",
-                ) if _duke_df is not None and not _duke_df.empty else ""
-                _duke_only_meets = False
-                if _duke_metric_col and _duke_df is not None and not _duke_df.empty:
-                    _duke_only_meets = st.checkbox(
-                        "Show only records whose selected reported metric is at least my project MW",
-                        value=False, key=f"signal_duke_only_meets_{_duke_code}",
-                        help="A numeric screen only. It is not a confirmation of interconnection feasibility.",
-                    )
-
-                _duke_filtered = _duke_df.copy() if _duke_df is not None else pd.DataFrame()
-                if not _duke_filtered.empty:
-                    if _duke_scenario_col and _duke_selected_scenario != "All scenarios":
-                        _duke_filtered = _duke_filtered[_duke_filtered[_duke_scenario_col].astype(str) == _duke_selected_scenario].copy()
-                    if _duke_search.strip():
-                        _duke_search_mask = _duke_filtered.astype(str).apply(
-                            lambda _column: _column.str.contains(_duke_search.strip(), case=False, na=False, regex=False)
-                        ).any(axis=1)
-                        _duke_filtered = _duke_filtered[_duke_search_mask].copy()
-                    if _duke_metric_col:
-                        _duke_filtered["_sunstripe_metric_num"] = pd.to_numeric(
-                            _duke_filtered[_duke_metric_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce"
-                        )
-                        if _duke_only_meets and _duke_injection_mw > 0:
-                            _duke_filtered = _duke_filtered[_duke_filtered["_sunstripe_metric_num"] >= _duke_injection_mw].copy()
-                    _duke_filtered = _duke_filtered.reset_index(drop=True)
-                    _duke_filtered["_sunstripe_display_name"] = (
-                        _duke_filtered[_duke_name_col].fillna("").astype(str).str.strip() if _duke_name_col else ""
-                    )
-                    _duke_filtered.loc[_duke_filtered["_sunstripe_display_name"].eq(""), "_sunstripe_display_name"] = _duke_filtered.apply(
-                        lambda _row: f"POI {_row.name + 1}", axis=1
-                    )
-
-                _duke_map_rows = pd.DataFrame()
-                if not _duke_filtered.empty:
-                    _duke_map_rows = _duke_filtered[
-                        _duke_filtered["_sunstripe_map_lat"].between(-90, 90)
-                        & _duke_filtered["_sunstripe_map_lon"].between(-180, 180)
-                    ].copy()
-                _duke_has_mappable_rows = not _duke_map_rows.empty
-
-                if not _duke_filtered.empty:
-                    _duke_map_cols = st.columns(3, gap="small")
-                    _duke_map_cols[0].metric("POI records", f"{len(_duke_filtered):,}")
-                    _duke_map_cols[1].metric("POIs mapped", f"{len(_duke_map_rows):,}")
-                    if _duke_metric_col:
-                        _duke_vals = pd.to_numeric(_duke_filtered[_duke_metric_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce").dropna()
-                        _duke_map_cols[2].metric("Median reported value", f"{_duke_vals.median():,.2f}" if not _duke_vals.empty else "Not reported", help=f"Source field: {_duke_metric_col}")
-                    else:
-                        _duke_map_cols[2].metric("Project size", f"{_duke_injection_mw:,.0f} MW")
-
-                    if _duke_has_mappable_rows:
-                        _duke_focus_options = [-1] + list(range(len(_duke_map_rows)))
-                        _duke_focus_signature = hashlib.sha1(
-                            "|".join(
-                                f"{row.get('_sunstripe_display_name','')}:{row.get('_sunstripe_map_lat','')}:{row.get('_sunstripe_map_lon','')}"
-                                for _, row in _duke_map_rows.iterrows()
-                            ).encode("utf-8")
-                        ).hexdigest()[:8]
-                        _duke_focus_idx = st.selectbox(
-                            "Focus map on", _duke_focus_options,
-                            format_func=lambda _idx: "All POIs · fit to all locations" if _idx == -1 else str(_duke_map_rows.iloc[_idx]["_sunstripe_display_name"]),
-                            key=f"signal_duke_selected_poi_v2_{_duke_code}_{_duke_focus_signature}",
-                            help="The default shows all mappable POIs. Choose one record to zoom in and inspect its details.",
-                        )
-                        _duke_selected_row = _duke_map_rows.iloc[int(_duke_focus_idx)] if _duke_focus_idx >= 0 else None
-                    else:
-                        _duke_selected_row = None
+                    _duke_selected_row = _duke_map_rows.iloc[int(_duke_focus_idx)] if _duke_focus_idx >= 0 else None
                 else:
                     _duke_selected_row = None
+            else:
+                _duke_selected_row = None
 
-                _duke_selected_lat = float(_duke_selected_row["_sunstripe_map_lat"]) if _duke_selected_row is not None else None
-                _duke_selected_lon = float(_duke_selected_row["_sunstripe_map_lon"]) if _duke_selected_row is not None else None
-                if _duke_selected_lat is not None and _duke_selected_lon is not None:
-                    _duke_map_center, _duke_zoom = [_duke_selected_lat, _duke_selected_lon], 9
-                elif _duke_has_mappable_rows:
-                    _duke_map_center = [float(_duke_map_rows["_sunstripe_map_lat"].mean()), float(_duke_map_rows["_sunstripe_map_lon"].mean())]
-                    _duke_zoom = 7
-                else:
-                    _duke_map_center, _duke_zoom = _duke_default_center, 7
+            _duke_selected_lat = float(_duke_selected_row["_sunstripe_map_lat"]) if _duke_selected_row is not None else None
+            _duke_selected_lon = float(_duke_selected_row["_sunstripe_map_lon"]) if _duke_selected_row is not None else None
+            if _duke_selected_lat is not None and _duke_selected_lon is not None:
+                _duke_map_center, _duke_zoom = [_duke_selected_lat, _duke_selected_lon], 9
+            elif _duke_has_mappable_rows:
+                _duke_map_center = [float(_duke_map_rows["_sunstripe_map_lat"].mean()), float(_duke_map_rows["_sunstripe_map_lon"].mean())]
+                _duke_zoom = 7
+            else:
+                _duke_map_center, _duke_zoom = _duke_default_center, 7
 
-                _duke_map = folium.Map(
-                    location=_duke_map_center, zoom_start=_duke_zoom, tiles="OpenStreetMap",
-                    control_scale=True, prefer_canvas=True, min_zoom=5, max_zoom=14,
-                )
-                Fullscreen(position="topright", title="Expand map", title_cancel="Exit fullscreen").add_to(_duke_map)
-                MeasureControl(position="topleft", primary_length_unit="kilometers", secondary_length_unit="miles").add_to(_duke_map)
-
-                if _duke_has_mappable_rows:
-                    if len(_duke_map_rows) > 1 and _duke_selected_lat is None:
-                        _duke_map.fit_bounds(
-                            [[float(_duke_map_rows["_sunstripe_map_lat"].min()), float(_duke_map_rows["_sunstripe_map_lon"].min())],
-                             [float(_duke_map_rows["_sunstripe_map_lat"].max()), float(_duke_map_rows["_sunstripe_map_lon"].max())]],
-                            padding=(24, 24), max_zoom=9,
-                        )
-
-                    _duke_metric_values = pd.to_numeric(_duke_map_rows[_duke_metric_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce") if _duke_metric_col else pd.Series(dtype=float)
-                    _duke_metric_norm = _duke_norm_col(_duke_metric_col or "")
-                    _duke_use_capacity_scale = any(_term in _duke_metric_norm for _term in ("availablecapacity", "availablemw", "mwavailable", "capacitymw", "capacity"))
-                    _duke_q = _duke_metric_values.quantile([0.2, 0.4, 0.6, 0.8]).tolist() if not _duke_metric_values.dropna().empty else []
-
-                    def _duke_color(_value):
-                        if pd.isna(_value):
-                            return "#8b8790"
-                        if _duke_use_capacity_scale:
-                            if _value < 25: return "#e97b32"
-                            if _value < 50: return "#f3a444"
-                            if _value < 75: return "#f2ce4b"
-                            if _value < 100: return "#dce49a"
-                            if _value < 150: return "#acd49a"
-                            if _value < 250: return "#68b978"
-                            return "#16864c"
-                        if len(_duke_q) < 4: return "#2474b5"
-                        if _value <= _duke_q[0]: return "#e87932"
-                        if _value <= _duke_q[1]: return "#f3c84b"
-                        if _value <= _duke_q[2]: return "#a7d39b"
-                        if _value <= _duke_q[3]: return "#58b476"
-                        return "#16794a"
-
-                    for _duke_i, _duke_row in _duke_map_rows.iterrows():
-                        _duke_lat = float(_duke_row["_sunstripe_map_lat"])
-                        _duke_lon = float(_duke_row["_sunstripe_map_lon"])
-                        _duke_value = _duke_row.get("_sunstripe_metric_num", np.nan) if _duke_metric_col else np.nan
-                        _duke_label = str(_duke_row.get("_sunstripe_display_name", f"POI {_duke_i + 1}"))
-                        _duke_color_value = _duke_color(_duke_value) if _duke_metric_col else "#1f6eb5"
-                        _duke_is_selected = _duke_selected_row is not None and _duke_label == str(_duke_selected_row.get("_sunstripe_display_name", ""))
-                        _duke_popup = [f"<div style='min-width:190px'><b>{_duke_escape(_duke_label)}</b>"]
-                        for _duke_field in list(_duke_map_rows.columns):
-                            if str(_duke_field).startswith("_sunstripe_") or _duke_field == _duke_name_col:
-                                continue
-                            _duke_cell = _duke_row.get(_duke_field)
-                            if _duke_cell is None or (isinstance(_duke_cell, (float, np.floating)) and pd.isna(_duke_cell)) or str(_duke_cell).strip() == "":
-                                continue
-                            _duke_popup.append(f"<br><b>{_duke_escape(str(_duke_field))}:</b> {_duke_escape(str(_duke_cell))}")
-                            if len(_duke_popup) >= 7: break
-                        _duke_popup.append("</div>")
-                        folium.CircleMarker(
-                            location=[_duke_lat, _duke_lon], radius=9 if _duke_is_selected else 6,
-                            color="#0b4c8c" if _duke_is_selected else _duke_color_value,
-                            weight=3 if _duke_is_selected else 1,
-                            fill=True, fill_color="#2f82c8" if _duke_is_selected else _duke_color_value,
-                            fill_opacity=0.88,
-                            tooltip=_duke_label + (f" · {_duke_value:,.2f}" if pd.notna(_duke_value) else ""),
-                            popup=folium.Popup("".join(_duke_popup), max_width=380),
-                        ).add_to(_duke_map)
-
-                    if _duke_metric_col:
-                        if _duke_use_capacity_scale:
-                            _duke_legend = '''<div style="position:fixed;bottom:24px;left:24px;z-index:9999;background:#fffdfb;border:1px solid #ded8d2;border-radius:12px;padding:10px 12px;box-shadow:0 3px 12px rgba(0,0,0,.12);font-size:11px;color:#171923;line-height:1.65"><b>Reported capacity (MW)</b><br><span style="color:#e97b32">●</span> &lt;25 &nbsp; <span style="color:#f3a444">●</span> 25 to 50<br><span style="color:#f2ce4b">●</span> 50 to 75 &nbsp; <span style="color:#dce49a">●</span> 75 to 100<br><span style="color:#acd49a">●</span> 100 to 150<br><span style="color:#68b978">●</span> 150 to 250 &nbsp; <span style="color:#16864c">●</span> &gt;250</div>'''
-                        else:
-                            _duke_legend = '''<div style="position:fixed;bottom:24px;left:24px;z-index:9999;background:#fffdfb;border:1px solid #ded8d2;border-radius:12px;padding:10px 12px;box-shadow:0 3px 12px rgba(0,0,0,.12);font-size:11px;color:#171923;line-height:1.65"><b>Relative value · selected field</b><br><span style="color:#e87932">●</span> Lower &nbsp; <span style="color:#f3c84b">●</span> Low to mid<br><span style="color:#a7d39b">●</span> Mid to high &nbsp; <span style="color:#16794a">●</span> Higher</div>'''
-                        _duke_map.get_root().html.add_child(folium.Element(_duke_legend))
-                # With no source coordinates, show a clean regional map without invented POI pins
-                # or approximate service-territory boundaries.
-
-                st.markdown("#### Interactive POI map")
-                if _duke_has_mappable_rows:
-                    st.caption(f"Showing {len(_duke_filtered):,} filtered source records with coordinates. Select a point to inspect its source fields. Map colours are based on {_duke_metric_col or 'no selected numeric field'}.")
-                elif _duke_df is not None and not _duke_df.empty:
-                    st.warning("Your file loaded, but its records do not have usable coordinates. Open Load or update official POI study data and add a coordinate lookup file to plot these records. The table and numeric fields can still be reviewed below.")
-                else:
-                    st.info("Regional context only. No POI pins or capacity heatmap are displayed because no source study dataset is loaded. Open Load or update official POI study data when you have an authorized export.")
-
-                _duke_map_result = st_folium(
-                    _duke_map, width=None, height=565,
-                    key=f"signal_duke_native_map_v3_{_duke_code}",
-                    returned_objects=["last_clicked", "last_object_clicked"],
-                )
-                if _duke_map_result and _duke_map_result.get("last_clicked"):
-                    _duke_clicked = _duke_map_result["last_clicked"]
-                    st.caption(f"Map coordinate selected: {_duke_clicked.get('lat', 0):.5f}, {_duke_clicked.get('lng', 0):.5f}. Click a POI marker to read its attributes.")
-
-                if _duke_df is not None and not _duke_df.empty:
-                    st.markdown("#### POI records and screening summary")
-                    if not _duke_filtered.empty:
-                        _duke_show_columns = []
-                        for _duke_col in [_duke_name_col, _duke_bus_col, _duke_voltage_col, _duke_area_col, _duke_scenario_col, _duke_metric_col, _duke_lat_col, _duke_lon_col]:
-                            if _duke_col and _duke_col in _duke_filtered.columns and _duke_col not in _duke_show_columns:
-                                _duke_show_columns.append(_duke_col)
-                        for _duke_col in _duke_filtered.columns:
-                            if _duke_col.startswith("_sunstripe_") or _duke_col in _duke_show_columns:
-                                continue
-                            if len(_duke_show_columns) >= 12: break
-                            _duke_show_columns.append(_duke_col)
-                        st.dataframe(_duke_filtered[_duke_show_columns], use_container_width=True, hide_index=True, height=310)
-                        st.download_button(
-                            "Download filtered POI records as CSV",
-                            data=_duke_filtered[_duke_show_columns].to_csv(index=False).encode("utf-8"),
-                            file_name=f"{_duke_code.lower()}_poi_records_filtered.csv", mime="text/csv",
-                            key=f"signal_duke_poi_download_v2_{_duke_code}",
-                        )
-                        if _duke_selected_row is not None:
-                            with st.expander("Selected POI details", expanded=True):
-                                _duke_detail_cols = st.columns(3)
-                                _duke_detail_cols[0].metric("POI or bus", str(_duke_selected_row.get(_duke_name_col, "Not available"))[:70] if _duke_name_col else str(_duke_selected_row.get("_sunstripe_display_name", "Not available")))
-                                _duke_detail_cols[1].metric("Latitude", f"{_duke_selected_lat:.5f}" if _duke_selected_lat is not None else "Not available")
-                                _duke_detail_cols[2].metric("Longitude", f"{_duke_selected_lon:.5f}" if _duke_selected_lon is not None else "Not available")
-                                _duke_detail_pairs = []
-                                for _duke_field, _duke_value in _duke_selected_row.items():
-                                    if str(_duke_field).startswith("_sunstripe_"):
-                                        continue
-                                    if _duke_value is None or (isinstance(_duke_value, (float, np.floating)) and pd.isna(_duke_value)) or str(_duke_value).strip() == "":
-                                        continue
-                                    _duke_detail_pairs.append((_duke_field, _duke_value))
-                                if _duke_detail_pairs:
-                                    st.dataframe(pd.DataFrame(_duke_detail_pairs, columns=["Source field", "Source value"]), use_container_width=True, hide_index=True, height=min(360, 45 + 32 * len(_duke_detail_pairs)))
-
-                    if _duke_constraints_df is not None and not _duke_constraints_df.empty:
-                        st.markdown("#### Monitored facilities and constraints")
-                        st.caption("These fields are presented as supplied. Sunstripe SELECT does not recalculate DFAX, loading, contingency, or post injection values.")
-                        _duke_constraint_poi_col = _duke_find_col(_duke_constraints_df, _exact=("POI", "POI Name", "Bus", "Bus Name", "Bus Number"), _contains=("poiname", "busname", "busnumber"))
-                        _duke_constraints_view = _duke_constraints_df.copy()
-                        if _duke_selected_row is not None and _duke_constraint_poi_col:
-                            _duke_target_value = str(_duke_selected_row.get(_duke_bus_col, "")).strip() if _duke_bus_col else ""
-                            if not _duke_target_value and _duke_name_col:
-                                _duke_target_value = str(_duke_selected_row.get(_duke_name_col, "")).strip()
-                            if _duke_target_value:
-                                _duke_linked = _duke_constraints_view[_duke_constraints_view[_duke_constraint_poi_col].astype(str).str.contains(_duke_target_value, case=False, na=False, regex=False)]
-                                if not _duke_linked.empty:
-                                    _duke_constraints_view = _duke_linked
-                                    st.caption(f"Showing constraint rows associated with {_duke_target_value}.")
-                        st.dataframe(_duke_constraints_view, use_container_width=True, hide_index=True, height=280)
-                        st.download_button(
-                            "Download displayed constraints as CSV", data=_duke_constraints_view.to_csv(index=False).encode("utf-8"),
-                            file_name=f"{_duke_code.lower()}_constraint_records.csv", mime="text/csv",
-                            key=f"signal_duke_constraint_download_v2_{_duke_code}",
-                        )
-
-                st.warning(
-                    "Use this as an early screening aid only. Reported values are scenario specific model results, not reserved capacity or an interconnection approval. "
-                    "Confirm the study vintage, resource type, injection or charging direction, monitored facilities, contingencies, and upgrade assumptions before making a siting decision."
-                )
-                st.caption("Basemap: OpenStreetMap contributors. The map itself uses no API key. Actual utility POI and constraint data must come from an authorized source export or approved data connection.")
-
-        else:
-            st.info(
-                f"The {selected_iso} interconnection heatmap is not connected yet. This market has its own panel ready for its map and queue visualization to be added later. "
-                "Selecting another market will not change or remove the MISO map setup."
+            _duke_map = folium.Map(
+                location=_duke_map_center, zoom_start=_duke_zoom, tiles="OpenStreetMap",
+                control_scale=True, prefer_canvas=True, min_zoom=5, max_zoom=14,
             )
-            st.markdown(
-                '<div style="border:1px dashed #D8CFC9;border-radius:14px;padding:30px 20px;text-align:center;background:#FFFDFA;margin:8px 0 18px;">'
-                '<div style="font-size:27px;font-weight:800;color:#E8392D;">' + selected_iso + '</div>'
-                '<div style="font-size:14px;font-weight:600;color:#171923;margin-top:6px;">Interconnection heatmap placeholder</div>'
-                '<div style="font-size:12px;color:#68636B;margin-top:5px;">Map embed and market specific queue view can be configured here later.</div>'
-                '</div>',
-                unsafe_allow_html=True,
-            )
+            Fullscreen(position="topright", title="Expand map", title_cancel="Exit fullscreen").add_to(_duke_map)
+            MeasureControl(position="topleft", primary_length_unit="kilometers", secondary_length_unit="miles").add_to(_duke_map)
 
-        st.markdown(f"### Upload {selected_iso} queue / interconnection study records")
-        st.caption("Upload an official utility cluster participant / project queue export. DEC and DEP uploads are stored separately by their distinct Streamlit widget keys. Queue MW is not available grid headroom.")
-        if selected_iso.startswith(("DEC", "DEP")):
-            _duke_queue_template = pd.DataFrame(columns=[
-                "Project ID", "Project Name", "Technology", "Requested MW",
-                "Summer MW", "Winter MW", "Energy MWh", "POI", "Substation",
-                "Feeder", "Voltage (kV)", "Study Phase", "Service Type",
-                "Status", "County", "State", "Latitude", "Longitude",
-                "Source Document", "Report Page",
-            ])
-            st.download_button(
-                f"Download {selected_iso[:3]} project queue template",
-                data=_duke_queue_template.to_csv(index=False).encode("utf-8"),
-                file_name=f"{selected_iso[:3].lower()}_project_queue_template.csv",
-                mime="text/csv",
-                key=f"signal_duke_project_queue_template_{selected_iso[:3]}",
-            )
-            st.info(
-                "To display the project queue as a geographic concentration heatmap, include project Latitude and Longitude in the queue file. "
-                "The separate POI capacity heatmap above requires an authorized POI study export with coordinates and numeric study values. "
-                "No project positions or capacity values are fabricated."
-            )
-        queue_upload = st.file_uploader(
-            f"Upload {selected_iso} queue or interconnection study file (CSV or Excel)",
-            type=["csv", "xlsx", "xls"],
-            key=f"signal_interconnection_queue_upload_{_iso_key}",
-            help=f"Use a queue export for {selected_iso}. Records from other markets should be uploaded under their own market selection.",
-        )
-        if queue_upload is not None:
-            try:
-                queue_data = _read_signal_table(queue_upload)
-                if queue_data.empty:
-                    st.warning("The uploaded queue file is empty.")
-                else:
-                    _queue_capacity_col = next((c for c in queue_data.columns if ("capacity" in column_key(c) and ("mw" in column_key(c) or "megawatt" in column_key(c))) or column_key(c) in {"mw", "requestedmw", "projectmw", "interconnectionmw"}), None)
-                    _queue_status_col = next((c for c in queue_data.columns if any(k in column_key(c) for k in ["queuestatus", "projectstatus", "studyphase", "status"])), None)
-                    _queue_poi_col = next((c for c in queue_data.columns if any(k in column_key(c) for k in ["poiname", "pointofinterconnection", "substation", "pnode", "interconnectionpoint", "poi"])), None)
-                    _queue_state_col = next((c for c in queue_data.columns if column_key(c) in {"state", "statename", "projectstate"}), None)
-                    _q1, _q2, _q3 = st.columns(3)
-                    _q1.metric("Queue records", f"{len(queue_data):,}")
-                    if _queue_capacity_col:
-                        _qcap = pd.to_numeric(queue_data[_queue_capacity_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
-                        _q2.metric("Reported requested capacity", f"{_qcap.sum(min_count=1):,.0f} MW" if _qcap.notna().any() else "Not reported")
+            if _duke_has_mappable_rows:
+                if len(_duke_map_rows) > 1 and _duke_selected_lat is None:
+                    _duke_map.fit_bounds(
+                        [[float(_duke_map_rows["_sunstripe_map_lat"].min()), float(_duke_map_rows["_sunstripe_map_lon"].min())],
+                         [float(_duke_map_rows["_sunstripe_map_lat"].max()), float(_duke_map_rows["_sunstripe_map_lon"].max())]],
+                        padding=(24, 24), max_zoom=9,
+                    )
+
+                _duke_metric_values = pd.to_numeric(_duke_map_rows[_duke_metric_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce") if _duke_metric_col else pd.Series(dtype=float)
+                _duke_metric_norm = _duke_norm_col(_duke_metric_col or "")
+                _duke_use_capacity_scale = any(_term in _duke_metric_norm for _term in ("availablecapacity", "availablemw", "mwavailable", "capacitymw", "capacity"))
+                _duke_q = _duke_metric_values.quantile([0.2, 0.4, 0.6, 0.8]).tolist() if not _duke_metric_values.dropna().empty else []
+
+                def _duke_color(_value):
+                    if pd.isna(_value):
+                        return "#8b8790"
+                    if _duke_use_capacity_scale:
+                        if _value < 25: return "#e97b32"
+                        if _value < 50: return "#f3a444"
+                        if _value < 75: return "#f2ce4b"
+                        if _value < 100: return "#dce49a"
+                        if _value < 150: return "#acd49a"
+                        if _value < 250: return "#68b978"
+                        return "#16864c"
+                    if len(_duke_q) < 4: return "#2474b5"
+                    if _value <= _duke_q[0]: return "#e87932"
+                    if _value <= _duke_q[1]: return "#f3c84b"
+                    if _value <= _duke_q[2]: return "#a7d39b"
+                    if _value <= _duke_q[3]: return "#58b476"
+                    return "#16794a"
+
+                for _duke_i, _duke_row in _duke_map_rows.iterrows():
+                    _duke_lat = float(_duke_row["_sunstripe_map_lat"])
+                    _duke_lon = float(_duke_row["_sunstripe_map_lon"])
+                    _duke_value = _duke_row.get("_sunstripe_metric_num", np.nan) if _duke_metric_col else np.nan
+                    _duke_label = str(_duke_row.get("_sunstripe_display_name", f"POI {_duke_i + 1}"))
+                    _duke_color_value = _duke_color(_duke_value) if _duke_metric_col else "#1f6eb5"
+                    _duke_is_selected = _duke_selected_row is not None and _duke_label == str(_duke_selected_row.get("_sunstripe_display_name", ""))
+                    _duke_popup = [f"<div style='min-width:190px'><b>{_duke_escape(_duke_label)}</b>"]
+                    for _duke_field in list(_duke_map_rows.columns):
+                        if str(_duke_field).startswith("_sunstripe_") or _duke_field == _duke_name_col:
+                            continue
+                        _duke_cell = _duke_row.get(_duke_field)
+                        if _duke_cell is None or (isinstance(_duke_cell, (float, np.floating)) and pd.isna(_duke_cell)) or str(_duke_cell).strip() == "":
+                            continue
+                        _duke_popup.append(f"<br><b>{_duke_escape(str(_duke_field))}:</b> {_duke_escape(str(_duke_cell))}")
+                        if len(_duke_popup) >= 7: break
+                    _duke_popup.append("</div>")
+                    folium.CircleMarker(
+                        location=[_duke_lat, _duke_lon], radius=9 if _duke_is_selected else 6,
+                        color="#0b4c8c" if _duke_is_selected else _duke_color_value,
+                        weight=3 if _duke_is_selected else 1,
+                        fill=True, fill_color="#2f82c8" if _duke_is_selected else _duke_color_value,
+                        fill_opacity=0.88,
+                        tooltip=_duke_label + (f" · {_duke_value:,.2f}" if pd.notna(_duke_value) else ""),
+                        popup=folium.Popup("".join(_duke_popup), max_width=380),
+                    ).add_to(_duke_map)
+
+                if _duke_metric_col:
+                    if _duke_use_capacity_scale:
+                        _duke_legend = '''<div style="position:fixed;bottom:24px;left:24px;z-index:9999;background:#fffdfb;border:1px solid #ded8d2;border-radius:12px;padding:10px 12px;box-shadow:0 3px 12px rgba(0,0,0,.12);font-size:11px;color:#171923;line-height:1.65"><b>Reported capacity (MW)</b><br><span style="color:#e97b32">●</span> &lt;25 &nbsp; <span style="color:#f3a444">●</span> 25 to 50<br><span style="color:#f2ce4b">●</span> 50 to 75 &nbsp; <span style="color:#dce49a">●</span> 75 to 100<br><span style="color:#acd49a">●</span> 100 to 150<br><span style="color:#68b978">●</span> 150 to 250 &nbsp; <span style="color:#16864c">●</span> &gt;250</div>'''
                     else:
-                        _q2.metric("Reported requested capacity", "Column not identified")
-                    _q3.metric("Distinct statuses", f"{queue_data[_queue_status_col].nunique(dropna=True):,}" if _queue_status_col else "Not identified")
-                    _queue_filtered = queue_data.copy()
-                    if _queue_status_col:
-                        _queue_status_values = sorted(_queue_filtered[_queue_status_col].dropna().astype(str).unique().tolist())
-                        _queue_selected_status = st.selectbox("Filter by queue / study status", ["All statuses"] + _queue_status_values, key=f"signal_queue_status_filter_{_iso_key}")
-                        if _queue_selected_status != "All statuses":
-                            _queue_filtered = _queue_filtered[_queue_filtered[_queue_status_col].astype(str) == _queue_selected_status]
-                    if _queue_state_col:
-                        _queue_state_values = sorted(_queue_filtered[_queue_state_col].dropna().astype(str).unique().tolist())
-                        if len(_queue_state_values) > 1:
-                            _queue_selected_state = st.selectbox("Filter by state", ["All states"] + _queue_state_values, key=f"signal_queue_state_filter_{_iso_key}")
-                            if _queue_selected_state != "All states":
-                                _queue_filtered = _queue_filtered[_queue_filtered[_queue_state_col].astype(str) == _queue_selected_state]
-                    if _queue_poi_col:
-                        st.caption(f"Detected point-of-interconnection / location field: {_queue_poi_col}")
+                        _duke_legend = '''<div style="position:fixed;bottom:24px;left:24px;z-index:9999;background:#fffdfb;border:1px solid #ded8d2;border-radius:12px;padding:10px 12px;box-shadow:0 3px 12px rgba(0,0,0,.12);font-size:11px;color:#171923;line-height:1.65"><b>Relative value · selected field</b><br><span style="color:#e87932">●</span> Lower &nbsp; <span style="color:#f3c84b">●</span> Low to mid<br><span style="color:#a7d39b">●</span> Mid to high &nbsp; <span style="color:#16794a">●</span> Higher</div>'''
+                    _duke_map.get_root().html.add_child(folium.Element(_duke_legend))
+            # With no source coordinates, show a clean regional map without invented POI pins
+            # or approximate service-territory boundaries.
 
-                    # DEC / DEP project queue concentration heatmap.
-                    # Uses only coordinates carried in the official queue export.
-                    # It never geocodes POI names or invents project locations.
-                    if selected_iso.startswith(("DEC", "DEP")):
-                        st.markdown(f"#### {selected_iso[:3]} project queue concentration heatmap")
-                        _queue_lat_col = next((
-                            c for c in _queue_filtered.columns
-                            if column_key(c) in {"latitude", "lat", "projectlatitude", "poilatitude", "sitelatitude"}
-                            or column_key(c).endswith("latitude")
-                        ), None)
-                        _queue_lon_col = next((
-                            c for c in _queue_filtered.columns
-                            if column_key(c) in {"longitude", "lon", "lng", "projectlongitude", "poilongitude", "sitelongitude"}
-                            or column_key(c).endswith("longitude")
-                        ), None)
-                        _queue_map_source = _queue_filtered.copy()
+            st.markdown("#### Interactive POI map")
+            if _duke_has_mappable_rows:
+                st.caption(f"Showing {len(_duke_filtered):,} filtered source records with coordinates. Select a point to inspect its source fields. Map colours are based on {_duke_metric_col or 'no selected numeric field'}.")
+            elif _duke_df is not None and not _duke_df.empty:
+                st.warning("Your file loaded, but its records do not have usable coordinates. Open Load or update official POI study data and add a coordinate lookup file to plot these records. The table and numeric fields can still be reviewed below.")
+            else:
+                st.info("Regional context only. No POI pins or capacity heatmap are displayed because no source study dataset is loaded. Open Load or update official POI study data when you have an authorized export.")
 
-                        # If the queue export has no coordinates, try a strict POI-name / bus-key
-                        # join to the coordinates in the separately uploaded official POI dataset.
-                        if (
-                            (not _queue_lat_col or not _queue_lon_col)
-                            and _queue_poi_col
-                            and isinstance(_duke_df, pd.DataFrame)
-                            and not _duke_df.empty
-                            and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_duke_df.columns)
-                        ):
-                            _queue_match_candidates = [c for c in (_duke_name_col, _duke_bus_col) if c and c in _duke_df.columns]
-                            for _queue_duke_match_col in _queue_match_candidates:
-                                _queue_lookup = _duke_df[[
-                                    _queue_duke_match_col, "_sunstripe_map_lat", "_sunstripe_map_lon"
-                                ]].copy()
-                                _queue_lookup["_join_key"] = _queue_lookup[_queue_duke_match_col].astype(str).str.strip().str.casefold()
-                                _queue_lookup = _queue_lookup[
-                                    _queue_lookup["_sunstripe_map_lat"].notna()
-                                    & _queue_lookup["_sunstripe_map_lon"].notna()
-                                    & _queue_lookup["_join_key"].ne("")
-                                ].drop_duplicates("_join_key")
-                                _queue_lookup = _queue_lookup.set_index("_join_key")
-                                _queue_map_source["_queue_join_key"] = _queue_map_source[_queue_poi_col].astype(str).str.strip().str.casefold()
-                                _queue_map_source["_queue_lat_joined"] = _queue_map_source["_queue_join_key"].map(_queue_lookup["_sunstripe_map_lat"])
-                                _queue_map_source["_queue_lon_joined"] = _queue_map_source["_queue_join_key"].map(_queue_lookup["_sunstripe_map_lon"])
-                                if _queue_map_source["_queue_lat_joined"].notna().any():
-                                    _queue_lat_col, _queue_lon_col = "_queue_lat_joined", "_queue_lon_joined"
-                                    break
+            _duke_map_result = st_folium(
+                _duke_map, width=None, height=565,
+                key=f"signal_duke_native_map_v3_{_duke_code}",
+                returned_objects=["last_clicked", "last_object_clicked"],
+            )
+            if _duke_map_result and _duke_map_result.get("last_clicked"):
+                _duke_clicked = _duke_map_result["last_clicked"]
+                st.caption(f"Map coordinate selected: {_duke_clicked.get('lat', 0):.5f}, {_duke_clicked.get('lng', 0):.5f}. Click a POI marker to read its attributes.")
 
-                        if _queue_lat_col and _queue_lon_col:
-                            _queue_map_df = _queue_map_source.copy()
-                            _queue_map_df["_queue_lat"] = pd.to_numeric(_queue_map_df[_queue_lat_col], errors="coerce")
-                            _queue_map_df["_queue_lon"] = pd.to_numeric(_queue_map_df[_queue_lon_col], errors="coerce")
-                            _queue_map_df = _queue_map_df[
-                                _queue_map_df["_queue_lat"].between(-90, 90)
-                                & _queue_map_df["_queue_lon"].between(-180, 180)
-                            ].copy()
-
-                            if not _queue_map_df.empty:
-                                from folium.plugins import HeatMap, MarkerCluster
-                                from html import escape as _queue_html_escape
-
-                                _queue_weights = (
-                                    pd.to_numeric(
-                                        _queue_map_df[_queue_capacity_col].astype(str).str.replace(r"[$,]", "", regex=True),
-                                        errors="coerce",
-                                    ).fillna(0).clip(lower=0)
-                                    if _queue_capacity_col else pd.Series(0.0, index=_queue_map_df.index)
-                                )
-                                _queue_weighted_by_mw = bool(_queue_weights.sum() > 0)
-                                if not _queue_weighted_by_mw:
-                                    _queue_weights = pd.Series(1.0, index=_queue_map_df.index)
-
-                                _queue_heat_points = [
-                                    [float(_lat), float(_lon), float(_weight)]
-                                    for _lat, _lon, _weight in zip(
-                                        _queue_map_df["_queue_lat"],
-                                        _queue_map_df["_queue_lon"],
-                                        _queue_weights,
-                                    )
-                                ]
-                                _queue_center = [
-                                    float(_queue_map_df["_queue_lat"].median()),
-                                    float(_queue_map_df["_queue_lon"].median()),
-                                ]
-                                _queue_map = folium.Map(
-                                    location=_queue_center,
-                                    zoom_start=6,
-                                    tiles="OpenStreetMap",
-                                    control_scale=True,
-                                    prefer_canvas=True,
-                                )
-                                HeatMap(
-                                    _queue_heat_points,
-                                    name="Project queue concentration",
-                                    radius=22,
-                                    blur=18,
-                                    min_opacity=0.25,
-                                    max_zoom=12,
-                                ).add_to(_queue_map)
-
-                                _queue_markers = MarkerCluster(name="Project records").add_to(_queue_map)
-                                _queue_project_col = next((c for c in _queue_map_df.columns if column_key(c) in {"projectname", "project", "facilityname", "name"}), None)
-                                _queue_id_col = next((c for c in _queue_map_df.columns if column_key(c) in {"projectid", "queueid", "requestid", "interconnectionid"}), None)
-                                _queue_technology_col = next((c for c in _queue_map_df.columns if any(k in column_key(c) for k in ("technology", "fuel", "resource"))), None)
-                                _queue_count = min(len(_queue_map_df), 2500)
-                                for _, _queue_row in _queue_map_df.head(_queue_count).iterrows():
-                                    _queue_name = str(_queue_row.get(_queue_project_col, "Project record")) if _queue_project_col else "Project record"
-                                    _queue_popup_lines = [f"<b>{_queue_html_escape(_queue_name)}</b>"]
-                                    for _field in (_queue_id_col, _queue_technology_col, _queue_capacity_col, _queue_status_col, _queue_poi_col):
-                                        if _field and _field in _queue_map_df.columns:
-                                            _value = _queue_row.get(_field)
-                                            if pd.notna(_value) and str(_value).strip():
-                                                _queue_popup_lines.append(
-                                                    f"<br><b>{_queue_html_escape(str(_field))}:</b> {_queue_html_escape(str(_value))}"
-                                                )
-                                    folium.Marker(
-                                        location=[float(_queue_row["_queue_lat"]), float(_queue_row["_queue_lon"])],
-                                        tooltip=_queue_html_escape(_queue_name),
-                                        popup=folium.Popup("".join(_queue_popup_lines), max_width=360),
-                                    ).add_to(_queue_markers)
-
-                                folium.LayerControl(collapsed=True).add_to(_queue_map)
-                                st_folium(
-                                    _queue_map,
-                                    width=None,
-                                    height=540,
-                                    key=f"signal_duke_project_queue_heatmap_{selected_iso[:3]}",
-                                    returned_objects=[],
-                                )
-                                _queue_weight_note = (
-                                    "Heat intensity is weighted by the reported project MW field."
-                                    if _queue_weighted_by_mw
-                                    else "Heat intensity represents the number of mapped project records because no positive MW values were available."
-                                )
-                                st.caption(
-                                    f"Mapped {_queue_count:,} individual project markers (heat layer uses all {len(_queue_map_df):,} valid coordinate records). "
-                                    f"{_queue_weight_note} This is queue concentration, not available grid capacity."
-                                )
-                            else:
-                                st.warning(
-                                    "The uploaded queue file has Latitude and Longitude columns, but no valid coordinate pairs were found. "
-                                    "Check that latitude is between -90 and 90 and longitude is between -180 and 180."
-                                )
-                        else:
-                            st.info(
-                                "The queue records are available in the table below, but a map cannot be plotted because the queue export has no Latitude/Longitude fields. "
-                                "Add verified project or POI coordinates to the source export to enable this heatmap."
-                            )
-
-                    st.dataframe(_queue_filtered, use_container_width=True, hide_index=True, height=400)
+            if _duke_df is not None and not _duke_df.empty:
+                st.markdown("#### POI records and screening summary")
+                if not _duke_filtered.empty:
+                    _duke_show_columns = []
+                    for _duke_col in [_duke_name_col, _duke_bus_col, _duke_voltage_col, _duke_area_col, _duke_scenario_col, _duke_metric_col, _duke_lat_col, _duke_lon_col]:
+                        if _duke_col and _duke_col in _duke_filtered.columns and _duke_col not in _duke_show_columns:
+                            _duke_show_columns.append(_duke_col)
+                    for _duke_col in _duke_filtered.columns:
+                        if _duke_col.startswith("_sunstripe_") or _duke_col in _duke_show_columns:
+                            continue
+                        if len(_duke_show_columns) >= 12: break
+                        _duke_show_columns.append(_duke_col)
+                    st.dataframe(_duke_filtered[_duke_show_columns], use_container_width=True, hide_index=True, height=310)
                     st.download_button(
-                        "Download filtered interconnection records",
-                        data=_queue_filtered.to_csv(index=False).encode("utf-8"),
-                        file_name=f"sunstripe_{_iso_key}_interconnection_records.csv",
-                        mime="text/csv",
-                        key=f"signal_queue_download_{_iso_key}",
+                        "Download filtered POI records as CSV",
+                        data=_duke_filtered[_duke_show_columns].to_csv(index=False).encode("utf-8"),
+                        file_name=f"{_duke_code.lower()}_poi_records_filtered.csv", mime="text/csv",
+                        key=f"signal_duke_poi_download_v2_{_duke_code}",
                     )
-                    st.caption("The platform does not infer upgrade costs, study outcomes or available capacity when those fields are absent from the uploaded source.")
-            except Exception as exc:
-                st.error(f"Could not read the interconnection file: {exc}")
-        # ============================================================
-        # DEC / DEP — ANNUAL CLUSTER STUDY & INTERCONNECTION INTELLIGENCE
-        # ============================================================
+                    if _duke_selected_row is not None:
+                        with st.expander("Selected POI details", expanded=True):
+                            _duke_detail_cols = st.columns(3)
+                            _duke_detail_cols[0].metric("POI or bus", str(_duke_selected_row.get(_duke_name_col, "Not available"))[:70] if _duke_name_col else str(_duke_selected_row.get("_sunstripe_display_name", "Not available")))
+                            _duke_detail_cols[1].metric("Latitude", f"{_duke_selected_lat:.5f}" if _duke_selected_lat is not None else "Not available")
+                            _duke_detail_cols[2].metric("Longitude", f"{_duke_selected_lon:.5f}" if _duke_selected_lon is not None else "Not available")
+                            _duke_detail_pairs = []
+                            for _duke_field, _duke_value in _duke_selected_row.items():
+                                if str(_duke_field).startswith("_sunstripe_"):
+                                    continue
+                                if _duke_value is None or (isinstance(_duke_value, (float, np.floating)) and pd.isna(_duke_value)) or str(_duke_value).strip() == "":
+                                    continue
+                                _duke_detail_pairs.append((_duke_field, _duke_value))
+                            if _duke_detail_pairs:
+                                st.dataframe(pd.DataFrame(_duke_detail_pairs, columns=["Source field", "Source value"]), use_container_width=True, hide_index=True, height=min(360, 45 + 32 * len(_duke_detail_pairs)))
 
-        _duke_code = (
-            "DEC" if selected_iso.startswith("DEC")
-            else "DEP" if selected_iso.startswith("DEP")
-            else None
+                if _duke_constraints_df is not None and not _duke_constraints_df.empty:
+                    st.markdown("#### Monitored facilities and constraints")
+                    st.caption("These fields are presented as supplied. Sunstripe SELECT does not recalculate DFAX, loading, contingency, or post injection values.")
+                    _duke_constraint_poi_col = _duke_find_col(_duke_constraints_df, _exact=("POI", "POI Name", "Bus", "Bus Name", "Bus Number"), _contains=("poiname", "busname", "busnumber"))
+                    _duke_constraints_view = _duke_constraints_df.copy()
+                    if _duke_selected_row is not None and _duke_constraint_poi_col:
+                        _duke_target_value = str(_duke_selected_row.get(_duke_bus_col, "")).strip() if _duke_bus_col else ""
+                        if not _duke_target_value and _duke_name_col:
+                            _duke_target_value = str(_duke_selected_row.get(_duke_name_col, "")).strip()
+                        if _duke_target_value:
+                            _duke_linked = _duke_constraints_view[_duke_constraints_view[_duke_constraint_poi_col].astype(str).str.contains(_duke_target_value, case=False, na=False, regex=False)]
+                            if not _duke_linked.empty:
+                                _duke_constraints_view = _duke_linked
+                                st.caption(f"Showing constraint rows associated with {_duke_target_value}.")
+                    st.dataframe(_duke_constraints_view, use_container_width=True, hide_index=True, height=280)
+                    st.download_button(
+                        "Download displayed constraints as CSV", data=_duke_constraints_view.to_csv(index=False).encode("utf-8"),
+                        file_name=f"{_duke_code.lower()}_constraint_records.csv", mime="text/csv",
+                        key=f"signal_duke_constraint_download_v2_{_duke_code}",
+                    )
+
+            st.warning(
+                "Use this as an early screening aid only. Reported values are scenario specific model results, not reserved capacity or an interconnection approval. "
+                "Confirm the study vintage, resource type, injection or charging direction, monitored facilities, contingencies, and upgrade assumptions before making a siting decision."
+            )
+            st.caption("Basemap: OpenStreetMap contributors. The map itself uses no API key. Actual utility POI and constraint data must come from an authorized source export or approved data connection.")
+
+    else:
+        st.info(
+            f"The {selected_iso} interconnection heatmap is not connected yet. This market has its own panel ready for its map and queue visualization to be added later. "
+            "Selecting another market will not change or remove the MISO map setup."
+        )
+        st.markdown(
+            '<div style="border:1px dashed #D8CFC9;border-radius:14px;padding:30px 20px;text-align:center;background:#FFFDFA;margin:8px 0 18px;">'
+            '<div style="font-size:27px;font-weight:800;color:#E8392D;">' + selected_iso + '</div>'
+            '<div style="font-size:14px;font-weight:600;color:#171923;margin-top:6px;">Interconnection heatmap placeholder</div>'
+            '<div style="font-size:12px;color:#68636B;margin-top:5px;">Map embed and market specific queue view can be configured here later.</div>'
+            '</div>',
+            unsafe_allow_html=True,
         )
 
-        if _duke_code:
-            # Light Sunstripe form controls for the DEC/DEP workflow only.
-            # This CSS is emitted only while DEC or DEP is selected in SIGNAL I.
-            st.markdown("""
-            <style>
-            [data-testid="stTextInput"] input,
-            [data-testid="stNumberInput"] input,
-            [data-testid="stTextArea"] textarea,
-            [data-testid="stDateInput"] input {
-                background: #FFFDFA !important;
-                color: #171923 !important;
-                -webkit-text-fill-color: #171923 !important;
-                caret-color: #E8392D !important;
-                border: 1px solid #D8D0C9 !important;
-            }
-            [data-testid="stTextInput"] input::placeholder,
-            [data-testid="stTextArea"] textarea::placeholder {
-                color: #77717A !important;
-                -webkit-text-fill-color: #77717A !important;
-                opacity: 1 !important;
-            }
-            [data-testid="stSelectbox"] div[data-baseweb="select"] > div {
-                background: #FFFDFA !important;
-                color: #171923 !important;
-                border-color: #D8D0C9 !important;
-            }
-            [data-testid="stSelectbox"] div[data-baseweb="select"] span,
-            [data-testid="stSelectbox"] div[data-baseweb="select"] input,
-            [data-baseweb="popover"] [role="option"],
-            [data-baseweb="menu"] [role="option"] {
-                color: #171923 !important;
-                -webkit-text-fill-color: #171923 !important;
-            }
-            [data-baseweb="popover"] [role="listbox"],
-            [data-baseweb="menu"] {
-                background: #FFFFFF !important;
-            }
-            [data-testid="stWidgetLabel"],
-            [data-testid="stWidgetLabel"] *,
-            [data-testid="stMarkdownContainer"] p,
-            [data-testid="stMarkdownContainer"] label,
-            [data-testid="stCheckbox"] label,
-            [data-testid="stCheckbox"] label * {
-                color: #171923 !important;
-            }
-            [data-testid="stFileUploader"] section {
-                background: #FFFDFA !important;
-                border: 1px dashed #CFC5BD !important;
-            }
-            [data-testid="stFileUploader"] section,
-            [data-testid="stFileUploader"] section * {
-                color: #343039 !important;
-            }
-            [data-testid="stFileUploader"] button {
-                background: #FFFFFF !important;
-                color: #E8392D !important;
-                border: 1px solid #E8392D !important;
-            }
-            [data-testid="stExpander"] summary,
-            [data-testid="stExpander"] summary * {
-                color: #171923 !important;
-            }
-            </style>
-            """, unsafe_allow_html=True)
-
-            st.markdown("---")
-            st.markdown(
-                '<div class="section-title">DEC / DEP — Cluster Study & '
-                'Interconnection Intelligence</div>',
-                unsafe_allow_html=True,
-            )
-            st.markdown(
-                "Upload official annual cluster study reports and generate a "
-                "developer-grade electrical, interconnection, financial and "
-                "site-specific risk assessment."
-            )
-
-            st.caption(
-                f"Selected utility: {_duke_code}. DEC and DEP reports are "
-                "processed separately. Findings must be traceable to the "
-                "uploaded report and its page numbers."
-            )
-
-            # --------------------------------------------------------
-            # PROJECT INPUTS
-            # --------------------------------------------------------
-            with st.expander("1. Proposed project details", expanded=True):
-                _dc1, _dc2 = st.columns(2)
-
-                with _dc1:
-                    _duke_site_name = st.text_input(
-                        "Project / site name",
-                        key=f"duke_site_name_{_duke_code}",
-                    )
-                    _duke_project_type = st.selectbox(
-                        "Project technology",
-                        [
-                            "Solar",
-                            "Wind",
-                            "Standalone BESS",
-                            "Hybrid Solar + BESS",
-                            "Large Load / Data Center",
-                        ],
-                        key=f"duke_project_type_{_duke_code}",
-                    )
-                    _duke_project_mw = st.number_input(
-                        "Proposed project capacity (MW)",
-                        min_value=0.0,
-                        value=0.0,
-                        step=1.0,
-                        key=f"duke_project_mw_{_duke_code}",
-                    )
-                    _duke_project_mwh = st.number_input(
-                        "BESS energy capacity (MWh, if applicable)",
-                        min_value=0.0,
-                        value=0.0,
-                        step=1.0,
-                        key=f"duke_project_mwh_{_duke_code}",
-                    )
-
-                with _dc2:
-                    _duke_project_location = st.text_input(
-                        "State, county and site location",
-                        key=f"duke_location_{_duke_code}",
-                    )
-                    _duke_poi = st.text_input(
-                        "Potential POI / substation / feeder (if known)",
-                        key=f"duke_poi_{_duke_code}",
-                    )
-                    _duke_bess_charge = st.number_input(
-                        "Maximum BESS charging power (MW)",
-                        min_value=0.0,
-                        value=0.0,
-                        step=1.0,
-                        key=f"duke_charge_{_duke_code}",
-                    )
-                    _duke_bess_discharge = st.number_input(
-                        "Maximum BESS discharging power (MW)",
-                        min_value=0.0,
-                        value=0.0,
-                        step=1.0,
-                        key=f"duke_discharge_{_duke_code}",
-                    )
-
-                _duke_site_notes = st.text_area(
-                    "Additional project assumptions / site information",
-                    placeholder=(
-                        "Enter coordinates, parcel information, proposed "
-                        "interconnection voltage, export/import requirements, "
-                        "target COD or any other relevant information."
-                    ),
-                    height=100,
-                    key=f"duke_site_notes_{_duke_code}",
-                )
-
-            # --------------------------------------------------------
-            # REPORT UPLOAD
-            # --------------------------------------------------------
-            st.markdown("### 2. Upload annual cluster study reports")
-            st.caption(
-                "You can upload multiple reports for the selected utility, "
-                "including transmission, distribution, Phase 1, Phase 2, "
-                "appendices and supporting study documents."
-            )
-
-            _duke_uploads = st.file_uploader(
-                f"Upload {_duke_code} cluster study PDF report(s)",
-                type=["pdf"],
-                accept_multiple_files=True,
-                key=f"duke_cluster_pdf_{_duke_code}",
-            )
-
-            # --------------------------------------------------------
-            # ANALYSIS ENGINE
-            # --------------------------------------------------------
-            if _duke_uploads:
-                st.write(
-                    f"**Uploaded documents:** {len(_duke_uploads)}"
-                )
-                for _duke_file in _duke_uploads:
-                    st.caption(f"• {_duke_file.name}")
-
-            _duke_run_analysis = st.button(
-                f"Run {_duke_code} Cluster Study Analysis",
-                type="primary",
-                use_container_width=True,
-                disabled=not _duke_uploads,
-                key=f"duke_run_analysis_{_duke_code}",
-            )
-
-            def _duke_extract_pdf_pages(_uploaded_files):
-                """Extract searchable PDF text and tables with page references."""
-                import pdfplumber
-
-                _all_pages = []
-                _image_only_pages = []
-
-                for _file in _uploaded_files:
-                    _file_bytes = _file.getvalue()
-
-                    with pdfplumber.open(io.BytesIO(_file_bytes)) as _pdf:
-                        for _page_number, _page in enumerate(_pdf.pages, start=1):
-                            _page_text = _page.extract_text(
-                                x_tolerance=2,
-                                y_tolerance=3,
-                            ) or ""
-
-                            _table_blocks = []
-                            try:
-                                for _table in _page.extract_tables() or []:
-                                    _rows = []
-                                    for _row in _table:
-                                        _cells = [
-                                            str(_cell or "").replace(
-                                                "\n", " "
-                                            ).strip()
-                                            for _cell in (_row or [])
-                                        ]
-                                        if any(_cells):
-                                            _rows.append(" | ".join(_cells))
-
-                                    if _rows:
-                                        _table_blocks.append(
-                                            "\n".join(_rows)
-                                        )
-                            except Exception:
-                                pass
-
-                            _combined = _page_text.strip()
-
-                            if _table_blocks:
-                                _combined += (
-                                    "\n\nEXTRACTED TABLES:\n"
-                                    + "\n\n".join(_table_blocks)
-                                )
-
-                            if not _combined.strip():
-                                if getattr(_page, "images", []):
-                                    _image_only_pages.append(
-                                        f"{_file.name} — page {_page_number}"
-                                    )
-                                _combined = (
-                                    "[No selectable text extracted from this "
-                                    "page. It may contain scanned tables, "
-                                    "diagrams or image-based content.]"
-                                )
-
-                            _all_pages.append({
-                                "source": _file.name,
-                                "page": _page_number,
-                                "text": _combined,
-                            })
-
-                return _all_pages, _image_only_pages
-
-            def _duke_build_chunks(_pages, _max_chars=13000):
-                """Build text chunks without losing document and page references."""
-                _chunks = []
-                _current = ""
-
-                for _page in _pages:
-                    _header = (
-                        f"\n\nSOURCE: {_page['source']} | "
-                        f"PDF PAGE: {_page['page']}\n"
-                    )
-                    _remaining = _header + _page["text"]
-
-                    while _remaining:
-                        _space = _max_chars - len(_current)
-
-                        if _space <= len(_header) + 100:
-                            if _current.strip():
-                                _chunks.append(_current)
-                            _current = ""
-                            _space = _max_chars
-
-                        _piece = _remaining[:_space]
-                        _current += _piece
-                        _remaining = _remaining[len(_piece):]
-
-                        if _remaining:
-                            _chunks.append(_current)
-                            _current = ""
-
-                if _current.strip():
-                    _chunks.append(_current)
-
-                return _chunks
-
-            def _duke_groq_call(_system_prompt, _user_prompt, _max_tokens=1000):
-                """Call the configured Groq model without exposing API credentials."""
-                _api_key = ""
-
-                try:
-                    _api_key = str(
-                        st.secrets.get("GROQ_API_KEY", "")
-                    ).strip().strip("\"'")
-                    _model = str(
-                        st.secrets.get(
-                            "GROQ_MODEL",
-                            "openai/gpt-oss-20b",
-                        )
-                    ).strip()
-                except Exception:
-                    _model = "openai/gpt-oss-20b"
-
-                if not _api_key:
-                    _api_key = os.getenv(
-                        "GROQ_API_KEY", ""
-                    ).strip().strip("\"'")
-
-                if not _api_key:
-                    raise RuntimeError(
-                        "GROQ_API_KEY is missing. Configure it in "
-                        "Streamlit Cloud → Settings → Secrets."
-                    )
-
-                _response = requests.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {_api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model": _model or "openai/gpt-oss-20b",
-                        "messages": [
-                            {
-                                "role": "system",
-                                "content": _system_prompt,
-                            },
-                            {
-                                "role": "user",
-                                "content": _user_prompt,
-                            },
-                        ],
-                        "temperature": 0.1,
-                        "max_completion_tokens": _max_tokens,
-                    },
-                    timeout=(10, 120),
-                )
-
-                if _response.status_code == 401:
-                    raise RuntimeError(
-                        "Groq rejected the API key. Check GROQ_API_KEY."
-                    )
-                if _response.status_code == 429:
-                    raise RuntimeError(
-                        "Groq rate limit or quota reached. Try again later."
-                    )
-
-                _response.raise_for_status()
-                _payload = _response.json()
-                _choices = _payload.get("choices", [])
-
-                if not _choices:
-                    raise RuntimeError(
-                        "The AI service returned no analysis."
-                    )
-
-                _answer = str(
-                    _choices[0]["message"].get("content") or ""
-                ).strip()
-
-                if not _answer:
-                    raise RuntimeError(
-                        "The AI service returned an empty response."
-                    )
-
-                return _answer
-
-            # --------------------------------------------------------
-            # RUN MULTI-STAGE ANALYSIS
-            # --------------------------------------------------------
-            if _duke_run_analysis:
-                try:
-                    for _duke_file_to_check in _duke_uploads:
-                        check_upload_size(_duke_file_to_check)
-
-                    with st.spinner(
-                        "Extracting report text, tables and page references..."
-                    ):
-                        _duke_pages, _duke_image_pages = (
-                            _duke_extract_pdf_pages(_duke_uploads)
-                        )
-
-                    _duke_total_chars = sum(
-                        len(_p["text"]) for _p in _duke_pages
-                    )
-
-                    if _duke_total_chars < 1000:
-                        st.error(
-                            "Insufficient searchable text was extracted. "
-                            "Please upload a searchable PDF or an OCR-processed "
-                            "version of the report."
-                        )
-                        st.stop()
-
-                    _duke_chunks = _duke_build_chunks(_duke_pages)
-
-                    if len(_duke_chunks) > 30:
-                        st.error(
-                            f"This upload generated {len(_duke_chunks)} "
-                            "analysis sections. The current processing limit "
-                            "is 30 sections. Split the report into smaller "
-                            "PDF groups and analyse them separately."
-                        )
-                        st.stop()
-
-                    _duke_project_context = f"""
-    UTILITY: {_duke_code}
-
-    PROJECT NAME: {_duke_site_name or "Not provided"}
-    PROJECT LOCATION: {_duke_project_location or "Not provided"}
-    PROJECT TYPE: {_duke_project_type}
-    PROJECT MW: {_duke_project_mw if _duke_project_mw > 0 else "Not provided"}
-    PROJECT MWH: {_duke_project_mwh if _duke_project_mwh > 0 else "Not provided"}
-    POTENTIAL POI: {_duke_poi or "Not provided"}
-    BESS CHARGING MW: {_duke_bess_charge if _duke_bess_charge > 0 else "Not provided"}
-    BESS DISCHARGING MW: {_duke_bess_discharge if _duke_bess_discharge > 0 else "Not provided"}
-    ADDITIONAL ASSUMPTIONS: {_duke_site_notes or "None provided"}
-    """
-
-                    _duke_extraction_prompt = """
-    You are a senior US power systems engineer and interconnection
-    consultant reviewing a DEC or DEP annual cluster study report.
-
-    Extract only information supported by this document section.
-
-    For every material finding, preserve:
-    - Exact source document.
-    - PDF page number.
-    - Section, table or appendix reference where identifiable.
-    - Whether the finding is utility-reported, calculated,
-      engineering interpretation, screening assumption or unavailable.
-
-    Extract and organise:
-
-    1. Cluster participants: project ID, technology, requested MW,
-       summer/winter MW, MWh, POI, substation, feeder, voltage,
-       study phase, service type, status and reported costs.
-
-    2. DFAX: facility, line name, voltage, terminal substations,
-       contingency, generator, generator MW, DFAX percentage,
-       facility rating, MW impact, loading impact, cost allocation
-       and assigned upgrade.
-
-    3. Transmission: normal/emergency ratings, pre/post-contingency
-       loading, N-1 issues, voltage violations, thermal headroom
-       where valid, overloaded facilities and operating scenarios.
-
-    4. Distribution: substation, transformer, feeder, circuit,
-       DER penetration, voltage violations, conductor limitations,
-       protection, reverse power flow and upgrades.
-
-    5. Network upgrades: assigned and contingent upgrades,
-       descriptions, affected facilities, costs, cost class,
-       lead times, dependencies and completion dates.
-
-    6. NRIS and ERIS: assess separately. Extract deliverability
-       conclusions, operating restrictions and upgrade dependencies.
-
-    7. Reactive power: power factor, leading/lagging Mvar,
-       inverter capability, STATCOM/SVC or capacitor requirements.
-
-    8. Short circuit: breaker ratings, fault duty, incremental
-       contribution, breaker replacement and report thresholds.
-
-    9. Stability: dynamic modelling, inverter models, contingencies,
-       voltage recovery and pending analysis.
-
-    10. Affected systems: tie lines, DFAX screening thresholds,
-        neighbouring utilities, notification and study requirements.
-
-    11. POI and station configuration: station arrangement,
-        breaker positions, line taps, switching stations,
-        multi-breaker requirements, land, access and ROW.
-
-    12. Cost and schedule: direct allocations, shared upgrades,
-        contingent exposure, customer facilities, estimate class,
-        lead time, critical dependencies and restudy exposure.
-
-    13. Technology implications: solar, wind, standalone BESS,
-        hybrid solar+BESS and large loads, where relevant.
-
-    14. Engineering calculations: preserve sign conventions.
-        MW impact = generator MW × DFAX expressed as a decimal.
-        Loading impact = MW impact / facility MVA rating × 100.
-        Cost allocation must follow the utility's documented method.
-        Never calculate where inputs or methodology are missing.
-
-    Do not invent DFAX, MW impact, ratings, costs, headroom,
-    available capacity, queue positions or dates.
-
-    Do not transfer another generator's DFAX to a candidate POI
-    merely because the locations are geographically close.
-
-    For BESS, distinguish charging from discharging. Do not assume
-    a generation DFAX is valid for charging.
-
-    Keep DEC and DEP data separate.
-
-    Return concise, structured evidence notes. Preserve source
-    page numbers. Identify missing or unreadable information.
-    """
-
-                    _duke_chunk_findings = []
-                    _duke_progress = st.progress(0.0)
-                    _duke_status = st.empty()
-
-                    for _chunk_index, _chunk in enumerate(
-                        _duke_chunks, start=1
-                    ):
-                        _duke_status.write(
-                            f"Analysing report section "
-                            f"{_chunk_index} of {len(_duke_chunks)}..."
-                        )
-
-                        _chunk_prompt = f"""
-    UTILITY AND PROJECT CONTEXT:
-    {_duke_project_context}
-
-    DOCUMENT SECTION {_chunk_index}/{len(_duke_chunks)}:
-
-    {_chunk}
-
-    Extract the findings using the required engineering categories.
-    Cite the source document and PDF page for every finding.
-    Do not make conclusions that require information outside
-    this document section. Identify missing data explicitly.
-    """
-
-                        _chunk_result = _duke_groq_call(
-                            _duke_extraction_prompt,
-                            _chunk_prompt,
-                            _max_tokens=900,
-                        )
-
-                        _duke_chunk_findings.append(
-                            f"\n\nEXTRACTED SECTION {_chunk_index}\n"
-                            f"{_chunk_result}"
-                        )
-
-                        _duke_progress.progress(
-                            _chunk_index / len(_duke_chunks)
-                        )
-
-                    _duke_status.write(
-                        "Combining extracted evidence into the final "
-                        "interconnection assessment..."
-                    )
-
-                    _duke_synthesis_prompt = """
-    You are the lead interconnection engineering analyst for
-    Sunstripe SELECT.
-
-    Prepare a comprehensive developer-grade Cluster Study and
-    Interconnection Intelligence Assessment for the selected
-    DEC or DEP utility using only the extracted evidence.
-
-    The final report must contain:
-
-    A. Executive interconnection intelligence summary.
-    B. Document identification, study phase, year and assumptions.
-    C. Cluster participant and generation queue intelligence.
-    D. Technology mix and project concentration by POI, station
-       and feeder, where the data supports it.
-    E. Consolidated DFAX database and ranking.
-    F. MW impact and loading impact calculations, with formulas.
-    G. Critical transmission facilities and thermal constraints.
-    H. Voltage, contingency and N-1 analysis.
-    I. Distribution feeder, transformer and DER penetration analysis.
-    J. Assigned network upgrade register.
-    K. Contingent upgrade register and dependencies.
-    L. NRIS versus ERIS assessment.
-    M. BESS charging-versus-discharging assessment, where relevant.
-    N. Reactive power and power factor requirements.
-    O. Short circuit and breaker duty assessment.
-    P. Stability and dynamic performance assessment.
-    Q. Affected-system and neighbouring utility exposure.
-    R. POI and station configuration assessment.
-    S. Multi-breaker switching station and land requirements,
-       where applicable and supported by the report.
-    T. Financial exposure: assigned, contingent, customer-owned
-       and other costs, without double counting.
-    U. Interconnection critical-path and schedule risk.
-    V. Technology-specific site analysis.
-    W. Site-specific risk matrix.
-    X. Transparent 100-point development attractiveness score,
-       using the following weights:
-       - POI suitability: 15
-       - DFAX exposure: 15
-       - Thermal and voltage: 15
-       - Upgrade and cost exposure: 20
-       - Schedule and dependencies: 15
-       - Distribution capacity: 10
-       - Protection, reactive power and stability: 5
-       - Data confidence: 5
-    Y. Potential POI ranking, where sufficient evidence exists.
-    Z. Recommended developer actions and utility questions.
-    AA. Missing data register.
-    AB. Final development recommendation:
-        PRIORITISE / ADVANCE WITH CONDITIONS /
-        HOLD FOR FURTHER STUDY / DEPRIORITISE / REJECT.
-
-    Mandatory analytical rules:
-
-    - Keep utility-reported data separate from calculations,
-      engineering interpretation and screening assumptions.
-    - Never invent missing values.
-    - Preserve DFAX sign conventions and utility cost-allocation
-      methodology.
-    - Do not confuse DFAX, MW impact, actual loading, incremental
-      loading, thermal headroom and available capacity.
-    - Do not call queue MW available grid capacity.
-    - Do not call ERIS unrestricted firm deliverability.
-    - Do not infer load-serving capacity from generator studies.
-    - Do not classify missing information as a passed study.
-    - Do not reject a site simply because information is missing.
-    - Distinguish assigned from contingent upgrades.
-    - Distinguish project-attributed cost from total cluster cost.
-    - Use only applicable report-specific thresholds.
-    - For every material finding, cite document name and PDF page.
-    - If a requested analysis cannot be supported, state exactly
-      what utility data or network model is required.
-    - Do not compare DEC and DEP findings as if their study
-      assumptions and cost bases are automatically equivalent.
-
-    The report should be detailed, technically defensible,
-    commercially useful and suitable for renewable energy
-    developers, IPPs, engineering teams and investment teams.
-    """
-
-                    _duke_evidence_text = "\n".join(
-                        _duke_chunk_findings
-                    )
-
-                    _duke_final_prompt = f"""
-    SELECTED UTILITY:
-    {_duke_code}
-
-    PROJECT SCENARIO:
-    {_duke_project_context}
-
-    UPLOADED SOURCE DOCUMENTS:
-    {", ".join(_f.name for _f in _duke_uploads)}
-
-    EXTRACTED PAGE-REFERENCED EVIDENCE:
-    {_duke_evidence_text}
-
-    Prepare the full final assessment now. Maintain source
-    traceability. Do not invent missing engineering values.
-    """
-
-                    _duke_final_report = _duke_groq_call(
-                        _duke_synthesis_prompt,
-                        _duke_final_prompt,
-                        _max_tokens=6000,
-                    )
-
-                    st.session_state[
-                        f"duke_cluster_result_{_duke_code}"
-                    ] = _duke_final_report
-
-                    st.session_state[
-                        f"duke_cluster_sources_{_duke_code}"
-                    ] = ", ".join(
-                        _f.name for _f in _duke_uploads
-                    )
-
-                    st.session_state[
-                        f"duke_cluster_image_pages_{_duke_code}"
-                    ] = _duke_image_pages
-
-                    st.session_state[
-                        f"duke_cluster_page_refs_{_duke_code}"
-                    ] = [
-                        {"Source Document": _page["source"], "PDF Page": _page["page"]}
-                        for _page in _duke_pages
-                    ]
-                    st.session_state[
-                        f"duke_cluster_project_details_{_duke_code}"
-                    ] = {
-                        "Utility": _duke_code,
-                        "Project / site name": _duke_site_name or "Not provided",
-                        "Project technology": _duke_project_type,
-                        "Project capacity (MW)": _duke_project_mw,
-                        "BESS energy capacity (MWh)": _duke_project_mwh,
-                        "Project location": _duke_project_location or "Not provided",
-                        "Potential POI": _duke_poi or "Not provided",
-                        "BESS charging power (MW)": _duke_bess_charge,
-                        "BESS discharging power (MW)": _duke_bess_discharge,
-                        "Additional assumptions": _duke_site_notes or "None provided",
-                    }
-
-                    _duke_status.success(
-                        "Cluster study analysis completed."
-                    )
-
-                except ImportError:
-                    st.error(
-                        "PDF extraction package is missing. Add "
-                        "'pdfplumber>=0.11.0' to requirements.txt "
-                        "and redeploy the app."
-                    )
-                except Exception as _duke_error:
-                    st.error(
-                        f"Could not complete the {_duke_code} analysis: "
-                        f"{_duke_error}"
-                    )
-
-            # --------------------------------------------------------
-            # DISPLAY AND DOWNLOAD FINAL REPORT
-            # --------------------------------------------------------
-            _duke_saved_result = st.session_state.get(
-                f"duke_cluster_result_{_duke_code}"
-            )
-
-            if _duke_saved_result:
-                st.markdown("---")
-                st.markdown("### 3. Cluster Study Intelligence Report")
-
-                st.caption(
-                    "Source documents: "
-                    + st.session_state.get(
-                        f"duke_cluster_sources_{_duke_code}", ""
-                    )
-                )
-
-                _duke_image_pages_saved = st.session_state.get(
-                    f"duke_cluster_image_pages_{_duke_code}", []
-                )
-
-                if _duke_image_pages_saved:
-                    st.warning(
-                        "Some PDF pages contained image-only content "
-                        "that could not be extracted as text. Review "
-                        "these pages manually before relying on the "
-                        "assessment: "
-                        + "; ".join(_duke_image_pages_saved)
-                    )
-
-                st.markdown(_duke_saved_result)
-
-                st.download_button(
-                    "Download full cluster study assessment",
-                    data=_duke_saved_result.encode("utf-8"),
-                    file_name=(
-                        f"Sunstripe_SELECT_{_duke_code}_"
-                        "Cluster_Study_Analysis.md"
-                    ),
-                    mime="text/markdown",
-                    use_container_width=True,
-                    key=f"duke_cluster_download_{_duke_code}",
-                )
-
-            # --------------------------------------------------------
-            # CLIENT DELIVERABLES — PDF, EXCEL DATABASE AND POI MAP
-            # This block is intentionally confined to the DEC / DEP workflow.
-            # --------------------------------------------------------
-            _duke_saved_result = st.session_state.get(
-                f"duke_cluster_result_{_duke_code}"
-            )
-
-            if _duke_saved_result:
-                st.markdown("---")
-                st.markdown("### 4. Client deliverables")
-                st.caption(
-                    "Generate the executive engineering report, structured "
-                    "interconnection workbook and geographic POI / constraint map "
-                    "from the report and source datasets currently loaded for this utility."
-                )
-
-                _deliverable_tab_pdf, _deliverable_tab_excel, _deliverable_tab_map = st.tabs([
-                    "Executive engineering report (PDF)",
-                    "Interconnection database (Excel)",
-                    "POI and constraint map",
-                ])
-
-                # Build source tables only from data actually loaded in the existing workflow.
-                _deliverable_poi_df = locals().get("_duke_df")
-                if not isinstance(_deliverable_poi_df, pd.DataFrame):
-                    _deliverable_poi_df = pd.DataFrame()
-                _deliverable_constraints_df = locals().get("_duke_constraints_df")
-                if not isinstance(_deliverable_constraints_df, pd.DataFrame):
-                    _deliverable_constraints_df = pd.DataFrame()
-                _deliverable_queue_df = locals().get("queue_data")
-                if not isinstance(_deliverable_queue_df, pd.DataFrame):
-                    _deliverable_queue_df = pd.DataFrame()
-
-                def _deliverable_export_frame(_frame):
-                    """Remove UI-only fields and convert complex cells to Excel-safe text."""
-                    if not isinstance(_frame, pd.DataFrame) or _frame.empty:
-                        return pd.DataFrame()
-                    _clean = _frame.copy()
-                    _internal_cols = [
-                        _c for _c in _clean.columns
-                        if str(_c).startswith("_sunstripe_")
-                        and str(_c) not in {"_sunstripe_map_lat", "_sunstripe_map_lon"}
-                    ]
-                    if _internal_cols:
-                        _clean = _clean.drop(columns=_internal_cols, errors="ignore")
-                    if "_sunstripe_map_lat" in _clean.columns:
-                        _clean["Latitude (mapped)"] = _clean["_sunstripe_map_lat"]
-                        _clean = _clean.drop(columns=["_sunstripe_map_lat"])
-                    if "_sunstripe_map_lon" in _clean.columns:
-                        _clean["Longitude (mapped)"] = _clean["_sunstripe_map_lon"]
-                        _clean = _clean.drop(columns=["_sunstripe_map_lon"])
-                    for _column in _clean.columns:
-                        if _clean[_column].dtype == "object":
-                            _clean[_column] = _clean[_column].map(
-                                lambda _v: json.dumps(_v, ensure_ascii=False, default=str)
-                                if isinstance(_v, (dict, list, tuple, set)) else _v
-                            )
-                    return _clean
-
-                def _deliverable_has_value(_value):
-                    if _value is None:
-                        return False
-                    try:
-                        if pd.isna(_value):
-                            return False
-                    except (TypeError, ValueError):
-                        pass
-                    return str(_value).strip().lower() not in {"", "nan", "none", "null", "n/a"}
-
-                def _deliverable_parse_report_tables(_markdown):
-                    """Read Markdown tables from the AI assessment without inventing rows."""
-                    _lines = str(_markdown or "").splitlines()
-                    _heading = "Assessment findings"
-                    _found = []
-                    _index = 0
-
-                    def _split_markdown_row(_line):
-                        return [
-                            _cell.strip().replace("<br>", " ").replace("<br/>", " ")
-                            for _cell in _line.strip().strip("|").split("|")
-                        ]
-
-                    while _index < len(_lines):
-                        _line = _lines[_index].strip()
-                        _heading_match = re.match(r"^#{1,6}\s*(.+)$", _line)
-                        if _heading_match:
-                            _heading = re.sub(r"[*_`]", "", _heading_match.group(1)).strip()
-                        elif "|" not in _line and len(_line) < 140 and any(
-                            _term in _line.lower()
-                            for _term in ("dfax", "upgrade", "cost", "financial exposure", "cluster participant", "project queue", "constraint", "contingency")
-                        ):
-                            _heading = re.sub(r"[*_`]", "", _line).strip().strip(":")
-                        if (
-                            "|" in _line
-                            and _index + 1 < len(_lines)
-                            and "|" in _lines[_index + 1]
-                        ):
-                            _headers = _split_markdown_row(_line)
-                            _separator = _split_markdown_row(_lines[_index + 1].strip())
-                            _is_separator = (
-                                len(_headers) >= 2
-                                and len(_separator) == len(_headers)
-                                and all(re.fullmatch(r":?-{3,}:?", _cell.replace(" ", "")) for _cell in _separator)
-                            )
-                            if _is_separator:
-                                _rows = []
-                                _index += 2
-                                while _index < len(_lines) and "|" in _lines[_index]:
-                                    _cells = _split_markdown_row(_lines[_index].strip())
-                                    if len(_cells) == len(_headers):
-                                        _rows.append(_cells)
-                                    _index += 1
-                                if _rows:
-                                    _table = pd.DataFrame(_rows, columns=_headers)
-                                    _table["Assessment Section"] = _heading
-                                    _found.append((_heading, _table))
-                                continue
-                        _index += 1
-                    return _found
-
-                _deliverable_report_tables = _deliverable_parse_report_tables(_duke_saved_result)
-                _deliverable_report_constraint_frames = [
-                    _frame.copy()
-                    for _heading, _frame in _deliverable_report_tables
-                    if any(
-                        _term in re.sub(r"[^a-z0-9]+", " ", str(_heading) + " " + " ".join(map(str, _frame.columns))).lower()
-                        for _term in ("constraint", "contingency", "monitored facility", "facility loading")
-                    )
-                ]
-                _deliverable_report_queue_frames = [
-                    _frame.copy()
-                    for _heading, _frame in _deliverable_report_tables
-                    if any(
-                        _term in re.sub(r"[^a-z0-9]+", " ", str(_heading) + " " + " ".join(map(str, _frame.columns))).lower()
-                        for _term in ("queue", "cluster participant", "project participant")
-                    )
-                ]
-
-                def _deliverable_build_register(_tables, _trigger_terms, _context_terms):
-                    """Extract rows with source-populated register fields; never synthesize values."""
-                    _parts = []
-                    for _table_name, _raw_frame in _tables:
-                        if not isinstance(_raw_frame, pd.DataFrame) or _raw_frame.empty:
-                            continue
-                        _trigger_cols = [
-                            _c for _c in _raw_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in _trigger_terms)
-                        ]
-                        if not _trigger_cols:
-                            continue
-                        _context_cols = [
-                            _c for _c in _raw_frame.columns
-                            if _c in _trigger_cols or any(
-                                _term in re.sub(r"[^a-z0-9]", "", str(_c).lower())
-                                for _term in _context_terms
-                            )
-                        ]
-                        _matched = _raw_frame[_raw_frame[_trigger_cols].apply(
-                            lambda _row: any(_deliverable_has_value(_value) for _value in _row), axis=1
-                        )].copy()
-                        if not _matched.empty:
-                            _matched.insert(0, "Source Table", _table_name)
-                            _parts.append(_matched[_matched.columns[:1].tolist() + _context_cols])
-                    if _parts:
-                        return _deliverable_export_frame(pd.concat(_parts, ignore_index=True, sort=False))
-                    return pd.DataFrame({"Status": ["No matching populated fields were found in the uploaded source tables."]})
-
-                _deliverable_sources = st.session_state.get(
-                    f"duke_cluster_sources_{_duke_code}", ""
-                )
-                _deliverable_project_details = st.session_state.get(
-                    f"duke_cluster_project_details_{_duke_code}", {}
-                )
-                if not isinstance(_deliverable_project_details, dict):
-                    _deliverable_project_details = {}
-                _deliverable_source_files = [
-                    _name.strip() for _name in str(_deliverable_sources).split(",") if _name.strip()
-                ]
-                _deliverable_page_refs = st.session_state.get(
-                    f"duke_cluster_page_refs_{_duke_code}", []
-                )
-                _deliverable_reference_rows = list(_deliverable_page_refs) if _deliverable_page_refs else []
-                if not _deliverable_reference_rows:
-                    _deliverable_reference_rows = [
-                        {
-                            "Source Document": _name,
-                            "PDF Page": "Page citations are embedded in the assessment report",
-                        }
-                        for _name in _deliverable_source_files
-                    ]
-                if _deliverable_reference_rows:
-                    _deliverable_reference_rows = [
-                        {**_row, "Utility": _duke_code, "Reference Note": "Page-level source traceability is cited in the cluster assessment."}
-                        for _row in _deliverable_reference_rows
-                    ]
+    st.markdown(f"### Upload {selected_iso} queue / interconnection study records")
+    st.caption("Upload an official utility cluster participant / project queue export. DEC and DEP uploads are stored separately by their distinct Streamlit widget keys. Queue MW is not available grid headroom.")
+    if selected_iso.startswith(("DEC", "DEP")):
+        _duke_queue_template = pd.DataFrame(columns=[
+            "Project ID", "Project Name", "Technology", "Requested MW",
+            "Summer MW", "Winter MW", "Energy MWh", "POI", "Substation",
+            "Feeder", "Voltage (kV)", "Study Phase", "Service Type",
+            "Status", "County", "State", "Latitude", "Longitude",
+            "Source Document", "Report Page",
+        ])
+        st.download_button(
+            f"Download {selected_iso[:3]} project queue template",
+            data=_duke_queue_template.to_csv(index=False).encode("utf-8"),
+            file_name=f"{selected_iso[:3].lower()}_project_queue_template.csv",
+            mime="text/csv",
+            key=f"signal_duke_project_queue_template_{selected_iso[:3]}",
+        )
+        st.info(
+            "To display the project queue as a geographic concentration heatmap, include project Latitude and Longitude in the queue file. "
+            "The separate POI capacity heatmap above requires an authorized POI study export with coordinates and numeric study values. "
+            "No project positions or capacity values are fabricated."
+        )
+    queue_upload = st.file_uploader(
+        f"Upload {selected_iso} queue or interconnection study file (CSV or Excel)",
+        type=["csv", "xlsx", "xls"],
+        key=f"signal_interconnection_queue_upload_{_iso_key}",
+        help=f"Use a queue export for {selected_iso}. Records from other markets should be uploaded under their own market selection.",
+    )
+    if queue_upload is not None:
+        try:
+            queue_data = _read_signal_table(queue_upload)
+            if queue_data.empty:
+                st.warning("The uploaded queue file is empty.")
+            else:
+                _queue_capacity_col = next((c for c in queue_data.columns if ("capacity" in column_key(c) and ("mw" in column_key(c) or "megawatt" in column_key(c))) or column_key(c) in {"mw", "requestedmw", "projectmw", "interconnectionmw"}), None)
+                _queue_status_col = next((c for c in queue_data.columns if any(k in column_key(c) for k in ["queuestatus", "projectstatus", "studyphase", "status"])), None)
+                _queue_poi_col = next((c for c in queue_data.columns if any(k in column_key(c) for k in ["poiname", "pointofinterconnection", "substation", "pnode", "interconnectionpoint", "poi"])), None)
+                _queue_state_col = next((c for c in queue_data.columns if column_key(c) in {"state", "statename", "projectstate"}), None)
+                _q1, _q2, _q3 = st.columns(3)
+                _q1.metric("Queue records", f"{len(queue_data):,}")
+                if _queue_capacity_col:
+                    _qcap = pd.to_numeric(queue_data[_queue_capacity_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
+                    _q2.metric("Reported requested capacity", f"{_qcap.sum(min_count=1):,.0f} MW" if _qcap.notna().any() else "Not reported")
                 else:
-                    _deliverable_reference_rows = [{
-                        "Utility": _duke_code,
-                        "Source Document": "Not available",
-                        "PDF Page": "Not available",
-                        "Reference Note": "No source-document reference index was saved.",
-                    }]
+                    _q2.metric("Reported requested capacity", "Column not identified")
+                _q3.metric("Distinct statuses", f"{queue_data[_queue_status_col].nunique(dropna=True):,}" if _queue_status_col else "Not identified")
+                _queue_filtered = queue_data.copy()
+                if _queue_status_col:
+                    _queue_status_values = sorted(_queue_filtered[_queue_status_col].dropna().astype(str).unique().tolist())
+                    _queue_selected_status = st.selectbox("Filter by queue / study status", ["All statuses"] + _queue_status_values, key=f"signal_queue_status_filter_{_iso_key}")
+                    if _queue_selected_status != "All statuses":
+                        _queue_filtered = _queue_filtered[_queue_filtered[_queue_status_col].astype(str) == _queue_selected_status]
+                if _queue_state_col:
+                    _queue_state_values = sorted(_queue_filtered[_queue_state_col].dropna().astype(str).unique().tolist())
+                    if len(_queue_state_values) > 1:
+                        _queue_selected_state = st.selectbox("Filter by state", ["All states"] + _queue_state_values, key=f"signal_queue_state_filter_{_iso_key}")
+                        if _queue_selected_state != "All states":
+                            _queue_filtered = _queue_filtered[_queue_filtered[_queue_state_col].astype(str) == _queue_selected_state]
+                if _queue_poi_col:
+                    st.caption(f"Detected point-of-interconnection / location field: {_queue_poi_col}")
 
-                with _deliverable_tab_pdf:
-                    st.markdown("#### Executive engineering report")
-                    st.caption(
-                        "Includes the project decision summary, technical findings, "
-                        "risk and upgrade exposure, source documents and final recommendation."
-                    )
-                    st.write(
-                        "The PDF reproduces the completed cluster-study assessment and "
-                        "the project assumptions entered above."
-                    )
-
-                    _pdf_project_fields = [
-                        ("Utility", _duke_code),
-                        ("Project / site name", _deliverable_project_details.get("Project / site name", "Not provided")),
-                        ("Project technology", _deliverable_project_details.get("Project technology", "Not provided")),
-                        ("Project capacity (MW)", _deliverable_project_details.get("Project capacity (MW)", "Not provided")),
-                        ("BESS energy capacity (MWh)", _deliverable_project_details.get("BESS energy capacity (MWh)", "Not provided")),
-                        ("Project location", _deliverable_project_details.get("Project location", "Not provided")),
-                        ("Potential POI", _deliverable_project_details.get("Potential POI", "Not provided")),
-                        ("BESS charging power (MW)", _deliverable_project_details.get("BESS charging power (MW)", "Not provided")),
-                        ("BESS discharging power (MW)", _deliverable_project_details.get("BESS discharging power (MW)", "Not provided")),
-                        ("Additional assumptions", _deliverable_project_details.get("Additional assumptions", "None provided")),
-                        ("Source documents", _deliverable_sources or "Not available"),
-                    ]
-
-                    if st.button(
-                        "Prepare executive engineering PDF",
-                        use_container_width=True,
-                        key=f"duke_prepare_client_pdf_{_duke_code}",
-                    ):
-                        try:
-                            import unicodedata
-
-                            class _SunstripeClientPDF(FPDF):
-                                def footer(self):
-                                    self.set_y(-12)
-                                    self.set_font("Helvetica", "", 8)
-                                    self.set_text_color(105, 105, 112)
-                                    self.cell(0, 6, f"Sunstripe SELECT | {_duke_code} | Page {self.page_no()}", align="C")
-
-                            def _pdf_safe_text(_value):
-                                _normal = unicodedata.normalize("NFKD", str(_value))
-                                return _normal.encode("latin-1", "replace").decode("latin-1")
-
-                            _client_pdf = _SunstripeClientPDF()
-                            _client_pdf.set_title(f"Sunstripe SELECT {_duke_code} Cluster Study Assessment")
-                            _client_pdf.set_author("Sunstripe SELECT")
-                            _client_pdf.set_margins(15, 15, 15)
-                            _client_pdf.set_auto_page_break(auto=True, margin=17)
-                            _client_pdf.add_page()
-                            _client_pdf.set_fill_color(5, 7, 20)
-                            _client_pdf.set_text_color(255, 255, 255)
-                            _client_pdf.set_font("Helvetica", "B", 19)
-                            _client_pdf.cell(0, 12, _pdf_safe_text("SUNSTRIPE SELECT"), ln=1)
-                            _client_pdf.set_text_color(232, 57, 45)
-                            _client_pdf.set_font("Helvetica", "B", 14)
-                            _client_pdf.multi_cell(0, 8, _pdf_safe_text(f"{_duke_code} Cluster Study & Interconnection Intelligence Assessment"), new_x="LMARGIN", new_y="NEXT")
-                            _client_pdf.set_text_color(70, 70, 78)
-                            _client_pdf.set_font("Helvetica", "", 9)
-                            _client_pdf.multi_cell(0, 5, _pdf_safe_text(f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M')} | Source documents: {_deliverable_sources or 'Not available'}"), new_x="LMARGIN", new_y="NEXT")
-                            _client_pdf.ln(3)
-
-                            _client_pdf.set_text_color(5, 7, 20)
-                            _client_pdf.set_font("Helvetica", "B", 12)
-                            _client_pdf.cell(0, 8, _pdf_safe_text("Project details and assumptions"), ln=1)
-                            _client_pdf.set_font("Helvetica", "", 9)
-                            for _field, _value in _pdf_project_fields:
-                                _client_pdf.set_font("Helvetica", "B", 9)
-                                _client_pdf.write(5, _pdf_safe_text(f"{_field}: "))
-                                _client_pdf.set_font("Helvetica", "", 9)
-                                _client_pdf.multi_cell(0, 5, _pdf_safe_text(_value), new_x="LMARGIN", new_y="NEXT")
-                            _client_pdf.ln(3)
-                            _client_pdf.set_font("Helvetica", "B", 13)
-                            _client_pdf.set_text_color(232, 57, 45)
-                            _client_pdf.cell(0, 9, _pdf_safe_text("Cluster study intelligence assessment"), ln=1)
-
-                            for _report_line in str(_duke_saved_result).splitlines():
-                                _trimmed = _report_line.strip()
-                                if not _trimmed:
-                                    _client_pdf.ln(2)
-                                    continue
-                                if _trimmed.startswith("```") or re.fullmatch(r"[-|: ]{3,}", _trimmed):
-                                    continue
-                                _heading_match = re.match(r"^(#{1,6})\s*(.*)$", _trimmed)
-                                if _heading_match:
-                                    _client_pdf.ln(2)
-                                    _client_pdf.set_text_color(5, 7, 20)
-                                    _client_pdf.set_font("Helvetica", "B", max(10, 14 - len(_heading_match.group(1))))
-                                    _client_pdf.multi_cell(0, 6, _pdf_safe_text(re.sub(r"[*_`]", "", _heading_match.group(2))), new_x="LMARGIN", new_y="NEXT")
-                                    _client_pdf.set_font("Helvetica", "", 9)
-                                    continue
-                                _body = re.sub(r"[*_`]", "", _trimmed)
-                                _body = _body.replace("|", "  |  ")
-                                if _body.startswith(("- ", "* ")):
-                                    _body = "- " + _body[2:]
-                                _client_pdf.set_text_color(35, 35, 42)
-                                _client_pdf.set_font("Helvetica", "", 8.5)
-                                _client_pdf.multi_cell(0, 4.7, _pdf_safe_text(_body), new_x="LMARGIN", new_y="NEXT")
-
-                            _client_pdf.ln(3)
-                            _client_pdf.set_font("Helvetica", "B", 9)
-                            _client_pdf.set_text_color(160, 35, 30)
-                            _client_pdf.multi_cell(
-                                0, 5,
-                                _pdf_safe_text(
-                                    "Engineering reliance note: This assessment is based on uploaded documents and available source tables. "
-                                    "It is not a substitute for utility-approved studies, validated network models or independent engineering review. "
-                                    "Missing data is not evidence of available capacity or a passed study."
-                                ),
-                                new_x="LMARGIN",
-                                new_y="NEXT",
-                            )
-                            _pdf_output = _client_pdf.output(dest="S")
-                            _pdf_bytes = _pdf_output.encode("latin-1") if isinstance(_pdf_output, str) else bytes(_pdf_output)
-                            st.session_state[f"duke_client_pdf_{_duke_code}"] = _pdf_bytes
-                            st.success("Executive engineering PDF prepared.")
-                        except Exception as _pdf_error:
-                            st.error(f"Could not prepare the PDF: {_pdf_error}")
-
-                    _saved_pdf_bytes = st.session_state.get(f"duke_client_pdf_{_duke_code}")
-                    if _saved_pdf_bytes:
-                        st.download_button(
-                            "Download executive engineering report (PDF)",
-                            data=_saved_pdf_bytes,
-                            file_name=f"Sunstripe_SELECT_{_duke_code}_Executive_Engineering_Report.pdf",
-                            mime="application/pdf",
-                            use_container_width=True,
-                            key=f"duke_download_client_pdf_{_duke_code}",
-                        )
-
-                with _deliverable_tab_excel:
-                    st.markdown("#### Interconnection database")
-                    st.caption(
-                        "One workbook with source-backed DFAX, facility, queue, "
-                        "upgrade, cost, POI and source-reference registers."
-                    )
-                    if st.button(
-                        "Prepare interconnection Excel workbook",
-                        use_container_width=True,
-                        key=f"duke_prepare_client_excel_{_duke_code}",
-                    ):
-                        try:
-                            _tables_for_registers = [
-                                ("POI Study Data", _deliverable_poi_df),
-                                ("Facility Constraints", _deliverable_constraints_df),
-                                ("Project Queue", _deliverable_queue_df),
-                            ]
-                            _report_queue_frames = []
-                            _report_constraint_frames = []
-                            for _report_heading, _report_table in _deliverable_report_tables:
-                                _heading_and_columns = (
-                                    str(_report_heading) + " " + " ".join(map(str, _report_table.columns))
-                                ).lower()
-                                _normalised_report_text = re.sub(r"[^a-z0-9]+", " ", _heading_and_columns)
-                                _register_table = _report_table.copy()
-                                if "dfax" in _normalised_report_text:
-                                    _register_table["DFAX assessment section"] = _report_heading
-                                    _tables_for_registers.append((f"AI report: {_report_heading}", _register_table))
-                                if any(_term in _normalised_report_text for _term in ("upgrade", "reinforcement", "network modification")):
-                                    _register_table["Upgrade assessment section"] = _report_heading
-                                    _tables_for_registers.append((f"AI report: {_report_heading}", _register_table))
-                                if any(_term in _normalised_report_text for _term in ("cost", "financial", "allocation", "estimate")):
-                                    _register_table["Cost assessment section"] = _report_heading
-                                    _tables_for_registers.append((f"AI report: {_report_heading}", _register_table))
-                                if any(_term in _normalised_report_text for _term in ("queue", "cluster participant", "project participant")):
-                                    _report_queue_frames.append(_report_table.copy())
-                                if any(_term in _normalised_report_text for _term in ("constraint", "contingency", "monitored facility", "facility loading")):
-                                    _report_constraint_frames.append(_report_table.copy())
-                            _deliverable_report_constraint_frames = _report_constraint_frames
-                            _dfax_register = _deliverable_build_register(
-                                _tables_for_registers,
-                                ("dfax",),
-                                ("facility", "contingency", "generator", "project", "poi", "bus", "voltage", "rating", "loading", "impact", "source", "page"),
-                            )
-                            _upgrade_register = _deliverable_build_register(
-                                _tables_for_registers,
-                                ("upgrade", "reinforcement", "networkmodification"),
-                                ("facility", "contingency", "project", "poi", "bus", "description", "cost", "mw", "mva", "voltage", "schedule", "leadtime", "source", "page"),
-                            )
-                            _cost_register = _deliverable_build_register(
-                                _tables_for_registers,
-                                ("cost", "estimate", "allocation", "amount", "budget", "usd", "dollar"),
-                                ("facility", "contingency", "project", "poi", "bus", "upgrade", "description", "category", "class", "share", "source", "page"),
-                            )
-
-                            _poi_export = _deliverable_export_frame(_deliverable_poi_df)
-                            _constraint_source_frames = [
-                                _frame for _frame in [_deliverable_constraints_df] + _report_constraint_frames
-                                if isinstance(_frame, pd.DataFrame) and not _frame.empty
-                            ]
-                            _queue_source_frames = [
-                                _frame for _frame in [_deliverable_queue_df] + _report_queue_frames
-                                if isinstance(_frame, pd.DataFrame) and not _frame.empty
-                            ]
-                            _constraint_combined = pd.concat(_constraint_source_frames, ignore_index=True, sort=False) if _constraint_source_frames else pd.DataFrame()
-                            _queue_combined = pd.concat(_queue_source_frames, ignore_index=True, sort=False) if _queue_source_frames else pd.DataFrame()
-                            _constraint_export = _deliverable_export_frame(_constraint_combined)
-                            _queue_export = _deliverable_export_frame(_queue_combined)
-                            if _poi_export.empty:
-                                _poi_export = pd.DataFrame({"Status": ["No POI study dataset was loaded for this utility."]})
-                            if _constraint_export.empty:
-                                _constraint_export = pd.DataFrame({"Status": ["No separate monitored-facility / contingency table was loaded."]})
-                            if _queue_export.empty:
-                                _queue_export = pd.DataFrame({"Status": ["No project queue file was loaded in the interconnection queue uploader."]})
-                            _reference_export = _deliverable_export_frame(pd.DataFrame(_deliverable_reference_rows))
-                            _overview_export = pd.DataFrame([
-                                {"Field": "Utility", "Value": _duke_code},
-                                {"Field": "Project / site", "Value": _deliverable_project_details.get("Project / site name", "Not provided")},
-                                {"Field": "Technology", "Value": _deliverable_project_details.get("Project technology", "Not provided")},
-                                {"Field": "Project capacity (MW)", "Value": _deliverable_project_details.get("Project capacity (MW)", "Not provided")},
-                                {"Field": "Project energy capacity (MWh)", "Value": _deliverable_project_details.get("BESS energy capacity (MWh)", "Not provided")},
-                                {"Field": "Project location", "Value": _deliverable_project_details.get("Project location", "Not provided")},
-                                {"Field": "Potential POI", "Value": _deliverable_project_details.get("Potential POI", "Not provided")},
-                                {"Field": "Source documents", "Value": _deliverable_sources or "Not available"},
-                                {"Field": "Engineering assessment", "Value": "See PDF / in-app cluster report. Missing source data is not inferred."},
-                            ])
-
-                            from openpyxl.styles import Alignment as _XLAlignment, Font as _XLFont, PatternFill as _XLPatternFill
-
-                            _excel_buffer = io.BytesIO()
-                            with pd.ExcelWriter(_excel_buffer, engine="openpyxl") as _writer:
-                                _overview_export.to_excel(_writer, sheet_name="Project Overview", index=False)
-                                _dfax_register.to_excel(_writer, sheet_name="DFAX Register", index=False)
-                                _constraint_export.to_excel(_writer, sheet_name="Facility Constraints", index=False)
-                                _queue_export.to_excel(_writer, sheet_name="Project Queue", index=False)
-                                _upgrade_register.to_excel(_writer, sheet_name="Upgrade Register", index=False)
-                                _cost_register.to_excel(_writer, sheet_name="Cost Register", index=False)
-                                _poi_export.to_excel(_writer, sheet_name="POI Study Data", index=False)
-                                _reference_export.to_excel(_writer, sheet_name="Source References", index=False)
-                                for _sheet in _writer.book.worksheets:
-                                    _sheet.freeze_panes = "A2"
-                                    _sheet.auto_filter.ref = _sheet.dimensions
-                                    for _cells in _sheet.columns:
-                                        _max_len = max(
-                                            (len(str(_cell.value)) if _cell.value is not None else 0 for _cell in _cells),
-                                            default=10,
-                                        )
-                                        _sheet.column_dimensions[_cells[0].column_letter].width = min(max(_max_len + 2, 12), 48)
-                                    for _cell in _sheet[1]:
-                                        _cell.font = _XLFont(name="Inter", size=10, bold=True, color="FFFFFF")
-                                        _cell.fill = _XLPatternFill("solid", fgColor="050714")
-                                        _cell.alignment = _XLAlignment(wrap_text=True, vertical="center")
-                                    _sheet.row_dimensions[1].height = 30
-                            _excel_buffer.seek(0)
-                            st.session_state[f"duke_client_excel_{_duke_code}"] = _excel_buffer.getvalue()
-                            st.success("Interconnection database workbook prepared.")
-                        except Exception as _excel_error:
-                            st.error(f"Could not prepare the Excel workbook: {_excel_error}")
-
-                    _saved_excel_bytes = st.session_state.get(f"duke_client_excel_{_duke_code}")
-                    if _saved_excel_bytes:
-                        st.download_button(
-                            "Download interconnection database (Excel)",
-                            data=_saved_excel_bytes,
-                            file_name=f"Sunstripe_SELECT_{_duke_code}_Interconnection_Database.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            use_container_width=True,
-                            key=f"duke_download_client_excel_{_duke_code}",
-                        )
-                    st.caption(
-                        "Registers are populated only from the loaded source tables. "
-                        "If a DFAX, upgrade or cost register has no matching source fields, "
-                        "the workbook says so rather than creating values."
-                    )
-
-                with _deliverable_tab_map:
-                    st.markdown("#### POI and network constraint map")
-                    st.caption(
-                        "Maps candidate project coordinates, POI / substation records, "
-                        "monitored constraints and transmission geometry only where "
-                        "verified geographic data is available in the uploaded sources."
-                    )
-
-                    def _deliverable_project_coordinates(_text):
-                        """Accept only explicitly labelled latitude/longitude coordinates."""
-                        _value = str(_text or "")
-                        _patterns = [
-                            r"lat(?:itude)?\s*[:=]\s*(-?\d+(?:\.\d+)?)\D{1,35}lon(?:gitude)?\s*[:=]\s*(-?\d+(?:\.\d+)?)",
-                            r"(?:coordinates?|coords?)\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*[,;/]\s*(-?\d+(?:\.\d+)?)",
-                        ]
-                        for _pattern in _patterns:
-                            _match = re.search(_pattern, _value, flags=re.IGNORECASE)
-                            if _match:
-                                try:
-                                    _lat, _lon = float(_match.group(1)), float(_match.group(2))
-                                except (TypeError, ValueError):
-                                    continue
-                                if -90 <= _lat <= 90 and -180 <= _lon <= 180:
-                                    return _lat, _lon
-                        return None
-
-                    _poi_map_frame = locals().get("_duke_map_rows")
-                    if not isinstance(_poi_map_frame, pd.DataFrame) or _poi_map_frame.empty:
-                        _poi_map_frame = _deliverable_poi_df.copy()
-                        if not _poi_map_frame.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_poi_map_frame.columns):
-                            _poi_map_frame = _poi_map_frame[
-                                pd.to_numeric(_poi_map_frame["_sunstripe_map_lat"], errors="coerce").between(-90, 90)
-                                & pd.to_numeric(_poi_map_frame["_sunstripe_map_lon"], errors="coerce").between(-180, 180)
-                            ].copy()
-                        elif not _poi_map_frame.empty:
-                            _poi_map_frame = pd.DataFrame()
-
-                    # Map queue projects only when coordinates are present or can be
-                    # joined by an exact POI / bus / substation identifier match.
-                    _queue_map_frames = [
-                        _frame for _frame in [_deliverable_queue_df] + _deliverable_report_queue_frames
-                        if isinstance(_frame, pd.DataFrame) and not _frame.empty
-                    ]
-                    _queue_map_frame = pd.concat(_queue_map_frames, ignore_index=True, sort=False) if _queue_map_frames else pd.DataFrame()
+                # DEC / DEP project queue concentration heatmap.
+                # Uses only coordinates carried in the official queue export.
+                # It never geocodes POI names or invents project locations.
+                if selected_iso.startswith(("DEC", "DEP")):
+                    st.markdown(f"#### {selected_iso[:3]} project queue concentration heatmap")
                     _queue_lat_col = next((
-                        _c for _c in _queue_map_frame.columns
-                        if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"latitude", "lat", "projectlatitude", "facilitylatitude", "plantlatitude"}
-                        or "latitude" in re.sub(r"[^a-z0-9]", "", str(_c).lower())
-                    ), None) if not _queue_map_frame.empty else None
+                        c for c in _queue_filtered.columns
+                        if column_key(c) in {"latitude", "lat", "projectlatitude", "poilatitude", "sitelatitude"}
+                        or column_key(c).endswith("latitude")
+                    ), None)
                     _queue_lon_col = next((
-                        _c for _c in _queue_map_frame.columns
-                        if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"longitude", "lon", "lng", "projectlongitude", "facilitylongitude", "plantlongitude"}
-                        or "longitude" in re.sub(r"[^a-z0-9]", "", str(_c).lower())
-                    ), None) if not _queue_map_frame.empty else None
-                    if not _queue_map_frame.empty:
-                        if _queue_lat_col and _queue_lon_col:
-                            _queue_map_frame["_deliverable_lat"] = pd.to_numeric(_queue_map_frame[_queue_lat_col], errors="coerce")
-                            _queue_map_frame["_deliverable_lon"] = pd.to_numeric(_queue_map_frame[_queue_lon_col], errors="coerce")
-                        elif not _poi_map_frame.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_poi_map_frame.columns):
-                            _queue_poi_col = next((
-                                _c for _c in _queue_map_frame.columns
-                                if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("poiname", "pointofinterconnection", "substation", "interconnectionpoint", "poi", "busnumber", "busid"))
-                            ), None)
-                            _poi_match_cols = [
-                                _c for _c in (locals().get("_duke_name_col"), locals().get("_duke_bus_col"))
-                                if _c and _c in _poi_map_frame.columns
-                            ]
-                            _queue_coordinate_lookup = {}
-                            for _poi_match_col in _poi_match_cols:
-                                for _, _poi_match_row in _poi_map_frame.iterrows():
-                                    _join_key = str(_poi_match_row.get(_poi_match_col, "")).strip().casefold()
-                                    _join_lat = pd.to_numeric(pd.Series([_poi_match_row.get("_sunstripe_map_lat")]), errors="coerce").iloc[0]
-                                    _join_lon = pd.to_numeric(pd.Series([_poi_match_row.get("_sunstripe_map_lon")]), errors="coerce").iloc[0]
-                                    if _join_key and pd.notna(_join_lat) and pd.notna(_join_lon):
-                                        _queue_coordinate_lookup.setdefault(_join_key, (float(_join_lat), float(_join_lon)))
-                            if _queue_poi_col and _queue_coordinate_lookup:
-                                _queue_join_values = _queue_map_frame[_queue_poi_col].astype(str).str.strip().str.casefold()
-                                _queue_joined = _queue_join_values.map(_queue_coordinate_lookup)
-                                _queue_map_frame["_deliverable_lat"] = _queue_joined.map(lambda _v: _v[0] if isinstance(_v, tuple) else np.nan)
-                                _queue_map_frame["_deliverable_lon"] = _queue_joined.map(lambda _v: _v[1] if isinstance(_v, tuple) else np.nan)
-                        if {"_deliverable_lat", "_deliverable_lon"}.issubset(_queue_map_frame.columns):
-                            _queue_map_frame = _queue_map_frame[
-                                _queue_map_frame["_deliverable_lat"].between(-90, 90)
-                                & _queue_map_frame["_deliverable_lon"].between(-180, 180)
-                            ].copy()
-                        else:
-                            _queue_map_frame = pd.DataFrame()
+                        c for c in _queue_filtered.columns
+                        if column_key(c) in {"longitude", "lon", "lng", "projectlongitude", "poilongitude", "sitelongitude"}
+                        or column_key(c).endswith("longitude")
+                    ), None)
+                    _queue_map_source = _queue_filtered.copy()
 
-                    _map_default_center = [35.45, -80.85] if _duke_code == "DEC" else [35.72, -78.78]
-                    _map_locations = []
-                    if not _queue_map_frame.empty:
-                        _map_locations.extend([
-                            [float(_lat), float(_lon)]
-                            for _lat, _lon in zip(_queue_map_frame["_deliverable_lat"], _queue_map_frame["_deliverable_lon"])
-                            if pd.notna(_lat) and pd.notna(_lon)
-                        ])
-                    if not _poi_map_frame.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_poi_map_frame.columns):
-                        _map_locations.extend([
-                            [float(_lat), float(_lon)]
-                            for _lat, _lon in zip(
-                                pd.to_numeric(_poi_map_frame["_sunstripe_map_lat"], errors="coerce"),
-                                pd.to_numeric(_poi_map_frame["_sunstripe_map_lon"], errors="coerce"),
+                    # If the queue export has no coordinates, try a strict POI-name / bus-key
+                    # join to the coordinates in the separately uploaded official POI dataset.
+                    if (
+                        (not _queue_lat_col or not _queue_lon_col)
+                        and _queue_poi_col
+                        and isinstance(_duke_df, pd.DataFrame)
+                        and not _duke_df.empty
+                        and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_duke_df.columns)
+                    ):
+                        _queue_match_candidates = [c for c in (_duke_name_col, _duke_bus_col) if c and c in _duke_df.columns]
+                        for _queue_duke_match_col in _queue_match_candidates:
+                            _queue_lookup = _duke_df[[
+                                _queue_duke_match_col, "_sunstripe_map_lat", "_sunstripe_map_lon"
+                            ]].copy()
+                            _queue_lookup["_join_key"] = _queue_lookup[_queue_duke_match_col].astype(str).str.strip().str.casefold()
+                            _queue_lookup = _queue_lookup[
+                                _queue_lookup["_sunstripe_map_lat"].notna()
+                                & _queue_lookup["_sunstripe_map_lon"].notna()
+                                & _queue_lookup["_join_key"].ne("")
+                            ].drop_duplicates("_join_key")
+                            _queue_lookup = _queue_lookup.set_index("_join_key")
+                            _queue_map_source["_queue_join_key"] = _queue_map_source[_queue_poi_col].astype(str).str.strip().str.casefold()
+                            _queue_map_source["_queue_lat_joined"] = _queue_map_source["_queue_join_key"].map(_queue_lookup["_sunstripe_map_lat"])
+                            _queue_map_source["_queue_lon_joined"] = _queue_map_source["_queue_join_key"].map(_queue_lookup["_sunstripe_map_lon"])
+                            if _queue_map_source["_queue_lat_joined"].notna().any():
+                                _queue_lat_col, _queue_lon_col = "_queue_lat_joined", "_queue_lon_joined"
+                                break
+
+                    if _queue_lat_col and _queue_lon_col:
+                        _queue_map_df = _queue_map_source.copy()
+                        _queue_map_df["_queue_lat"] = pd.to_numeric(_queue_map_df[_queue_lat_col], errors="coerce")
+                        _queue_map_df["_queue_lon"] = pd.to_numeric(_queue_map_df[_queue_lon_col], errors="coerce")
+                        _queue_map_df = _queue_map_df[
+                            _queue_map_df["_queue_lat"].between(-90, 90)
+                            & _queue_map_df["_queue_lon"].between(-180, 180)
+                        ].copy()
+
+                        if not _queue_map_df.empty:
+                            from folium.plugins import HeatMap, MarkerCluster
+                            from html import escape as _queue_html_escape
+
+                            _queue_weights = (
+                                pd.to_numeric(
+                                    _queue_map_df[_queue_capacity_col].astype(str).str.replace(r"[$,]", "", regex=True),
+                                    errors="coerce",
+                                ).fillna(0).clip(lower=0)
+                                if _queue_capacity_col else pd.Series(0.0, index=_queue_map_df.index)
                             )
-                            if pd.notna(_lat) and pd.notna(_lon) and -90 <= float(_lat) <= 90 and -180 <= float(_lon) <= 180
-                        ])
-                    _project_coords = _deliverable_project_coordinates(
-                        " ".join([
-                            str(_deliverable_project_details.get("Additional assumptions", "")),
-                            str(_deliverable_project_details.get("Project location", "")),
-                        ])
-                    )
-                    if _project_coords:
-                        _map_locations.append([_project_coords[0], _project_coords[1]])
-                    _map_center = [
-                        float(np.mean([_point[0] for _point in _map_locations])),
-                        float(np.mean([_point[1] for _point in _map_locations])),
-                    ] if _map_locations else _map_default_center
+                            _queue_weighted_by_mw = bool(_queue_weights.sum() > 0)
+                            if not _queue_weighted_by_mw:
+                                _queue_weights = pd.Series(1.0, index=_queue_map_df.index)
 
-                    _client_map = folium.Map(
-                        location=_map_center,
-                        zoom_start=7 if _map_locations else 6,
-                        tiles="OpenStreetMap",
-                        control_scale=True,
-                        prefer_canvas=True,
-                    )
-                    from folium.plugins import Fullscreen, MeasureControl
-                    from html import escape as _deliverable_html_escape
-                    Fullscreen(position="topright", title="Expand map", title_cancel="Exit fullscreen").add_to(_client_map)
-                    MeasureControl(position="topleft", primary_length_unit="kilometers").add_to(_client_map)
+                            _queue_heat_points = [
+                                [float(_lat), float(_lon), float(_weight)]
+                                for _lat, _lon, _weight in zip(
+                                    _queue_map_df["_queue_lat"],
+                                    _queue_map_df["_queue_lon"],
+                                    _queue_weights,
+                                )
+                            ]
+                            _queue_center = [
+                                float(_queue_map_df["_queue_lat"].median()),
+                                float(_queue_map_df["_queue_lon"].median()),
+                            ]
+                            _queue_map = folium.Map(
+                                location=_queue_center,
+                                zoom_start=6,
+                                tiles="OpenStreetMap",
+                                control_scale=True,
+                                prefer_canvas=True,
+                            )
+                            HeatMap(
+                                _queue_heat_points,
+                                name="Project queue concentration",
+                                radius=22,
+                                blur=18,
+                                min_opacity=0.25,
+                                max_zoom=12,
+                            ).add_to(_queue_map)
 
-                    _project_layer = folium.FeatureGroup(name="Candidate project", show=True)
-                    _queue_project_layer = folium.FeatureGroup(name="Cluster queue projects", show=True)
-                    _poi_layer = folium.FeatureGroup(name="POI / substations", show=True)
-                    _constraint_layer = folium.FeatureGroup(name="Monitored constraints", show=True)
-                    _transmission_layer = folium.FeatureGroup(name="Transmission facilities", show=True)
+                            _queue_markers = MarkerCluster(name="Project records").add_to(_queue_map)
+                            _queue_project_col = next((c for c in _queue_map_df.columns if column_key(c) in {"projectname", "project", "facilityname", "name"}), None)
+                            _queue_id_col = next((c for c in _queue_map_df.columns if column_key(c) in {"projectid", "queueid", "requestid", "interconnectionid"}), None)
+                            _queue_technology_col = next((c for c in _queue_map_df.columns if any(k in column_key(c) for k in ("technology", "fuel", "resource"))), None)
+                            _queue_count = min(len(_queue_map_df), 2500)
+                            for _, _queue_row in _queue_map_df.head(_queue_count).iterrows():
+                                _queue_name = str(_queue_row.get(_queue_project_col, "Project record")) if _queue_project_col else "Project record"
+                                _queue_popup_lines = [f"<b>{_queue_html_escape(_queue_name)}</b>"]
+                                for _field in (_queue_id_col, _queue_technology_col, _queue_capacity_col, _queue_status_col, _queue_poi_col):
+                                    if _field and _field in _queue_map_df.columns:
+                                        _value = _queue_row.get(_field)
+                                        if pd.notna(_value) and str(_value).strip():
+                                            _queue_popup_lines.append(
+                                                f"<br><b>{_queue_html_escape(str(_field))}:</b> {_queue_html_escape(str(_value))}"
+                                            )
+                                folium.Marker(
+                                    location=[float(_queue_row["_queue_lat"]), float(_queue_row["_queue_lon"])],
+                                    tooltip=_queue_html_escape(_queue_name),
+                                    popup=folium.Popup("".join(_queue_popup_lines), max_width=360),
+                                ).add_to(_queue_markers)
 
-                    if _project_coords:
-                        folium.Marker(
-                            location=[_project_coords[0], _project_coords[1]],
-                            tooltip="Candidate project site",
-                            popup=folium.Popup(_deliverable_html_escape(str(_deliverable_project_details.get("Project / site name", "Candidate project"))), max_width=280),
-                            icon=folium.Icon(color="red", icon="star"),
-                        ).add_to(_project_layer)
-
-                    _mapped_queue_count = 0
-                    if not _queue_map_frame.empty:
-                        _queue_project_col = next((
-                            _c for _c in _queue_map_frame.columns
-                            if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"projectname", "project", "facilityname", "name"}
-                        ), None)
-                        _queue_id_col = next((
-                            _c for _c in _queue_map_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("projectid", "queueid", "requestid", "interconnectionid"))
-                        ), None)
-                        _queue_tech_col = next((
-                            _c for _c in _queue_map_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("technology", "fuel", "resource"))
-                        ), None)
-                        _queue_capacity_col_map = next((
-                            _c for _c in _queue_map_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("requestedmw", "capacitymw", "projectmw", "interconnectionmw"))
-                        ), None)
-                        _queue_status_col_map = next((
-                            _c for _c in _queue_map_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("status", "queuestatus", "studyphase"))
-                        ), None)
-                        _queue_poi_col_map = next((
-                            _c for _c in _queue_map_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("poiname", "pointofinterconnection", "substation", "poi"))
-                        ), None)
-                        for _queue_idx, _queue_row in _queue_map_frame.head(3000).iterrows():
-                            _queue_name = str(_queue_row.get(_queue_project_col, f"Queue project {_queue_idx + 1}")) if _queue_project_col else f"Queue project {_queue_idx + 1}"
-                            _queue_popup = ["<b>" + _deliverable_html_escape(_queue_name) + "</b>"]
-                            for _field in (_queue_id_col, _queue_tech_col, _queue_capacity_col_map, _queue_status_col_map, _queue_poi_col_map):
-                                if _field and _deliverable_has_value(_queue_row.get(_field)):
-                                    _queue_popup.append(f"<br><b>{_deliverable_html_escape(str(_field))}:</b> {_deliverable_html_escape(str(_queue_row.get(_field)))}")
-                            folium.CircleMarker(
-                                location=[float(_queue_row["_deliverable_lat"]), float(_queue_row["_deliverable_lon"])],
-                                radius=5, color="#7352A3", fill=True, fill_color="#7352A3", fill_opacity=0.82,
-                                tooltip=_deliverable_html_escape(_queue_name),
-                                popup=folium.Popup("".join(_queue_popup), max_width=380),
-                            ).add_to(_queue_project_layer)
-                            _mapped_queue_count += 1
-
-                    _mapped_poi_count = 0
-                    if not _poi_map_frame.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_poi_map_frame.columns):
-                        _poi_name_field = locals().get("_duke_name_col")
-                        _poi_type_field = next((
-                            _c for _c in _poi_map_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("facilitytype", "assettype", "pointtype", "type"))
-                        ), None)
-                        for _poi_idx, _poi_row in _poi_map_frame.head(3000).iterrows():
-                            _lat = pd.to_numeric(pd.Series([_poi_row.get("_sunstripe_map_lat")]), errors="coerce").iloc[0]
-                            _lon = pd.to_numeric(pd.Series([_poi_row.get("_sunstripe_map_lon")]), errors="coerce").iloc[0]
-                            if pd.isna(_lat) or pd.isna(_lon) or not (-90 <= float(_lat) <= 90 and -180 <= float(_lon) <= 180):
-                                continue
-                            _poi_name = str(_poi_row.get(_poi_name_field, f"POI record {_poi_idx + 1}")) if _poi_name_field else f"POI record {_poi_idx + 1}"
-                            _poi_type = str(_poi_row.get(_poi_type_field, "")) if _poi_type_field else ""
-                            _is_substation = "substation" in (_poi_name + " " + _poi_type).lower() or "station" in (_poi_name + " " + _poi_type).lower()
-                            _popup_fields = []
-                            for _field in list(_poi_map_frame.columns):
-                                if str(_field).startswith("_sunstripe_"):
-                                    continue
-                                _value = _poi_row.get(_field)
-                                if _deliverable_has_value(_value):
-                                    _popup_fields.append(f"<br><b>{_deliverable_html_escape(str(_field))}:</b> {_deliverable_html_escape(str(_value))}")
-                                if len(_popup_fields) >= 6:
-                                    break
-                            folium.CircleMarker(
-                                location=[float(_lat), float(_lon)],
-                                radius=6,
-                                color="#236B9B" if not _is_substation else "#D28B24",
-                                fill=True,
-                                fill_color="#236B9B" if not _is_substation else "#D28B24",
-                                fill_opacity=0.88,
-                                tooltip=_deliverable_html_escape(_poi_name),
-                                popup=folium.Popup("<b>" + _deliverable_html_escape(_poi_name) + "</b>" + "".join(_popup_fields), max_width=380),
-                            ).add_to(_poi_layer)
-                            _mapped_poi_count += 1
-
-                    _mapped_constraint_count = 0
-                    _constraint_map_frames = [
-                        _frame for _frame in [_deliverable_constraints_df] + _deliverable_report_constraint_frames
-                        if isinstance(_frame, pd.DataFrame) and not _frame.empty
-                    ]
-                    _constraint_frame = pd.concat(_constraint_map_frames, ignore_index=True, sort=False) if _constraint_map_frames else pd.DataFrame()
-                    if not _constraint_frame.empty:
-                        _constraint_lat_col = next((
-                            _c for _c in _constraint_frame.columns
-                            if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"latitude", "lat", "facilitylatitude", "poilatitude"}
-                        ), None)
-                        _constraint_lon_col = next((
-                            _c for _c in _constraint_frame.columns
-                            if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"longitude", "lon", "lng", "facilitylongitude", "poilongitude"}
-                        ), None)
-                        _constraint_match_col = next((
-                            _c for _c in _constraint_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("poiname", "pointofinterconnection", "busnumber", "busid", "substation", "stationname"))
-                        ), None)
-                        _poi_join_columns = [
-                            _c for _c in (locals().get("_duke_name_col"), locals().get("_duke_bus_col"))
-                            if _c and _c in _deliverable_poi_df.columns
-                        ]
-                        _coordinate_lookup = {}
-                        if _poi_join_columns and not _deliverable_poi_df.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_deliverable_poi_df.columns):
-                            for _, _poi_row in _deliverable_poi_df.iterrows():
-                                _lat = pd.to_numeric(pd.Series([_poi_row.get("_sunstripe_map_lat")]), errors="coerce").iloc[0]
-                                _lon = pd.to_numeric(pd.Series([_poi_row.get("_sunstripe_map_lon")]), errors="coerce").iloc[0]
-                                if pd.notna(_lat) and pd.notna(_lon):
-                                    for _poi_join_column in _poi_join_columns:
-                                        _key = str(_poi_row.get(_poi_join_column, "")).strip().casefold()
-                                        if _key:
-                                            _coordinate_lookup.setdefault(_key, (float(_lat), float(_lon)))
-                        for _constraint_idx, _constraint_row in _constraint_frame.head(3000).iterrows():
-                            _lat = pd.to_numeric(pd.Series([_constraint_row.get(_constraint_lat_col)]), errors="coerce").iloc[0] if _constraint_lat_col else np.nan
-                            _lon = pd.to_numeric(pd.Series([_constraint_row.get(_constraint_lon_col)]), errors="coerce").iloc[0] if _constraint_lon_col else np.nan
-                            if (pd.isna(_lat) or pd.isna(_lon)) and _constraint_match_col and _coordinate_lookup:
-                                _joined = _coordinate_lookup.get(str(_constraint_row.get(_constraint_match_col, "")).strip().casefold())
-                                if _joined:
-                                    _lat, _lon = _joined
-                            if pd.isna(_lat) or pd.isna(_lon) or not (-90 <= float(_lat) <= 90 and -180 <= float(_lon) <= 180):
-                                continue
-                            _facility_col = next((
-                                _c for _c in _constraint_frame.columns
-                                if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("monitoredfacility", "facilityname", "facility", "line", "transformer", "feeder"))
-                            ), None)
-                            _facility_name = str(_constraint_row.get(_facility_col, f"Constraint {_constraint_idx + 1}")) if _facility_col else f"Constraint {_constraint_idx + 1}"
-                            _constraint_popup = []
-                            for _field in _constraint_frame.columns:
-                                _value = _constraint_row.get(_field)
-                                if _deliverable_has_value(_value):
-                                    _constraint_popup.append(f"<br><b>{_deliverable_html_escape(str(_field))}:</b> {_deliverable_html_escape(str(_value))}")
-                                if len(_constraint_popup) >= 7:
-                                    break
-                            folium.Marker(
-                                location=[float(_lat), float(_lon)],
-                                tooltip=_deliverable_html_escape(_facility_name),
-                                popup=folium.Popup("<b>" + _deliverable_html_escape(_facility_name) + "</b>" + "".join(_constraint_popup), max_width=400),
-                                icon=folium.Icon(color="red", icon="flash"),
-                            ).add_to(_constraint_layer)
-                            _mapped_constraint_count += 1
-
-                    _geometry_source_frames = [
-                        _frame for _frame in [_deliverable_constraints_df, _deliverable_poi_df] + _deliverable_report_constraint_frames
-                        if isinstance(_frame, pd.DataFrame) and not _frame.empty
-                    ]
-                    # Revisit source geometry frames including page-referenced report tables.
-                    # Point-only JSON geometries are intentionally not drawn as transmission lines.
-                    _mapped_line_count = 0
-                    for _geometry_frame in _geometry_source_frames:
-                        _geometry_col = next((
-                            _c for _c in _geometry_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("geometry", "geom", "wkt", "geojson", "shape"))
-                        ), None)
-                        if not _geometry_col:
-                            continue
-                        for _, _geom_row in _geometry_frame.head(2000).iterrows():
-                            _geom_value = _geom_row.get(_geometry_col)
-                            _segments = []
-                            try:
-                                _parsed_geom = json.loads(_geom_value) if isinstance(_geom_value, str) else _geom_value
-                                if isinstance(_parsed_geom, dict):
-                                    for _segment in iter_line_segments(_parsed_geom):
-                                        _clean_segment = clean_coordinate_segment(_segment)
-                                        if _clean_segment:
-                                            _segments.append(_clean_segment)
-                            except Exception:
-                                pass
-                            if not _segments and isinstance(_geom_value, str):
-                                try:
-                                    _segments = parse_wkt_linestring(_geom_value)
-                                except Exception:
-                                    _segments = []
-                            for _segment in _segments:
-                                _latlon = [[float(_point[1]), float(_point[0])] for _point in _segment]
-                                if len(_latlon) >= 2:
-                                    folium.PolyLine(_latlon, color="#596B82", weight=3, opacity=0.82, tooltip="Source transmission facility geometry").add_to(_transmission_layer)
-                                    _mapped_line_count += 1
-
-                    for _layer in (_project_layer, _queue_project_layer, _poi_layer, _constraint_layer, _transmission_layer):
-                        _layer.add_to(_client_map)
-                    folium.LayerControl(collapsed=False).add_to(_client_map)
-
-                    _map_has_features = bool(_project_coords or _mapped_queue_count or _mapped_poi_count or _mapped_constraint_count or _mapped_line_count)
-                    if not _map_has_features:
-                        st.warning(
-                            "No verified candidate-project, queue-project, POI, monitored-facility or transmission geometry coordinates "
-                            "were available in the loaded sources. The map is shown for regional context only; "
-                            "no locations or transmission routes have been invented."
-                        )
+                            folium.LayerControl(collapsed=True).add_to(_queue_map)
+                            st_folium(
+                                _queue_map,
+                                width=None,
+                                height=540,
+                                key=f"signal_duke_project_queue_heatmap_{selected_iso[:3]}",
+                                returned_objects=[],
+                            )
+                            _queue_weight_note = (
+                                "Heat intensity is weighted by the reported project MW field."
+                                if _queue_weighted_by_mw
+                                else "Heat intensity represents the number of mapped project records because no positive MW values were available."
+                            )
+                            st.caption(
+                                f"Mapped {_queue_count:,} individual project markers (heat layer uses all {len(_queue_map_df):,} valid coordinate records). "
+                                f"{_queue_weight_note} This is queue concentration, not available grid capacity."
+                            )
+                        else:
+                            st.warning(
+                                "The uploaded queue file has Latitude and Longitude columns, but no valid coordinate pairs were found. "
+                                "Check that latitude is between -90 and 90 and longitude is between -180 and 180."
+                            )
                     else:
                         st.info(
-                            f"Mapped project site: {1 if _project_coords else 0}; "
-                            f"queue projects: {_mapped_queue_count:,}; "
-                            f"POI / substation records: {_mapped_poi_count:,}; "
-                            f"monitored constraints: {_mapped_constraint_count:,}; "
-                            f"transmission geometry segments: {_mapped_line_count:,}. "
-                            "Facility rows without coordinates remain available in the Excel workbook."
+                            "The queue records are available in the table below, but a map cannot be plotted because the queue export has no Latitude/Longitude fields. "
+                            "Add verified project or POI coordinates to the source export to enable this heatmap."
                         )
 
-                    st_folium(
-                        _client_map,
-                        width=None,
-                        height=560,
-                        key=f"duke_client_deliverables_map_{_duke_code}",
-                        returned_objects=[],
+                st.dataframe(_queue_filtered, use_container_width=True, hide_index=True, height=400)
+                st.download_button(
+                    "Download filtered interconnection records",
+                    data=_queue_filtered.to_csv(index=False).encode("utf-8"),
+                    file_name=f"sunstripe_{_iso_key}_interconnection_records.csv",
+                    mime="text/csv",
+                    key=f"signal_queue_download_{_iso_key}",
+                )
+                st.caption("The platform does not infer upgrade costs, study outcomes or available capacity when those fields are absent from the uploaded source.")
+        except Exception as exc:
+            st.error(f"Could not read the interconnection file: {exc}")
+    # ============================================================
+    # DEC / DEP — ANNUAL CLUSTER STUDY & INTERCONNECTION INTELLIGENCE
+    # ============================================================
+
+    _duke_code = (
+        "DEC" if selected_iso.startswith("DEC")
+        else "DEP" if selected_iso.startswith("DEP")
+        else None
+    )
+
+    if _duke_code:
+        # Light Sunstripe form controls for the DEC/DEP workflow only.
+        # This CSS is emitted only while DEC or DEP is selected in SIGNAL I.
+        st.markdown("""
+        <style>
+        [data-testid="stTextInput"] input,
+        [data-testid="stNumberInput"] input,
+        [data-testid="stTextArea"] textarea,
+        [data-testid="stDateInput"] input {
+            background: #FFFDFA !important;
+            color: #171923 !important;
+            -webkit-text-fill-color: #171923 !important;
+            caret-color: #E8392D !important;
+            border: 1px solid #D8D0C9 !important;
+        }
+        [data-testid="stTextInput"] input::placeholder,
+        [data-testid="stTextArea"] textarea::placeholder {
+            color: #77717A !important;
+            -webkit-text-fill-color: #77717A !important;
+            opacity: 1 !important;
+        }
+        [data-testid="stSelectbox"] div[data-baseweb="select"] > div {
+            background: #FFFDFA !important;
+            color: #171923 !important;
+            border-color: #D8D0C9 !important;
+        }
+        [data-testid="stSelectbox"] div[data-baseweb="select"] span,
+        [data-testid="stSelectbox"] div[data-baseweb="select"] input,
+        [data-baseweb="popover"] [role="option"],
+        [data-baseweb="menu"] [role="option"] {
+            color: #171923 !important;
+            -webkit-text-fill-color: #171923 !important;
+        }
+        [data-baseweb="popover"] [role="listbox"],
+        [data-baseweb="menu"] {
+            background: #FFFFFF !important;
+        }
+        [data-testid="stWidgetLabel"],
+        [data-testid="stWidgetLabel"] *,
+        [data-testid="stMarkdownContainer"] p,
+        [data-testid="stMarkdownContainer"] label,
+        [data-testid="stCheckbox"] label,
+        [data-testid="stCheckbox"] label * {
+            color: #171923 !important;
+        }
+        [data-testid="stFileUploader"] section {
+            background: #FFFDFA !important;
+            border: 1px dashed #CFC5BD !important;
+        }
+        [data-testid="stFileUploader"] section,
+        [data-testid="stFileUploader"] section * {
+            color: #343039 !important;
+        }
+        [data-testid="stFileUploader"] button {
+            background: #FFFFFF !important;
+            color: #E8392D !important;
+            border: 1px solid #E8392D !important;
+        }
+        [data-testid="stExpander"] summary,
+        [data-testid="stExpander"] summary * {
+            color: #171923 !important;
+        }
+        </style>
+        """, unsafe_allow_html=True)
+
+        st.markdown("---")
+        st.markdown(
+            '<div class="section-title">DEC / DEP — Cluster Study & '
+            'Interconnection Intelligence</div>',
+            unsafe_allow_html=True,
+        )
+        st.markdown(
+            "Upload official annual cluster study reports and generate a "
+            "developer-grade electrical, interconnection, financial and "
+            "site-specific risk assessment."
+        )
+
+        st.caption(
+            f"Selected utility: {_duke_code}. DEC and DEP reports are "
+            "processed separately. Findings must be traceable to the "
+            "uploaded report and its page numbers."
+        )
+
+        # --------------------------------------------------------
+        # PROJECT INPUTS
+        # --------------------------------------------------------
+        with st.expander("1. Proposed project details", expanded=True):
+            _dc1, _dc2 = st.columns(2)
+
+            with _dc1:
+                _duke_site_name = st.text_input(
+                    "Project / site name",
+                    key=f"duke_site_name_{_duke_code}",
+                )
+                _duke_project_type = st.selectbox(
+                    "Project technology",
+                    [
+                        "Solar",
+                        "Wind",
+                        "Standalone BESS",
+                        "Hybrid Solar + BESS",
+                        "Large Load / Data Center",
+                    ],
+                    key=f"duke_project_type_{_duke_code}",
+                )
+                _duke_project_mw = st.number_input(
+                    "Proposed project capacity (MW)",
+                    min_value=0.0,
+                    value=0.0,
+                    step=1.0,
+                    key=f"duke_project_mw_{_duke_code}",
+                )
+                _duke_project_mwh = st.number_input(
+                    "BESS energy capacity (MWh, if applicable)",
+                    min_value=0.0,
+                    value=0.0,
+                    step=1.0,
+                    key=f"duke_project_mwh_{_duke_code}",
+                )
+
+            with _dc2:
+                _duke_project_location = st.text_input(
+                    "State, county and site location",
+                    key=f"duke_location_{_duke_code}",
+                )
+                _duke_poi = st.text_input(
+                    "Potential POI / substation / feeder (if known)",
+                    key=f"duke_poi_{_duke_code}",
+                )
+                _duke_bess_charge = st.number_input(
+                    "Maximum BESS charging power (MW)",
+                    min_value=0.0,
+                    value=0.0,
+                    step=1.0,
+                    key=f"duke_charge_{_duke_code}",
+                )
+                _duke_bess_discharge = st.number_input(
+                    "Maximum BESS discharging power (MW)",
+                    min_value=0.0,
+                    value=0.0,
+                    step=1.0,
+                    key=f"duke_discharge_{_duke_code}",
+                )
+
+            _duke_site_notes = st.text_area(
+                "Additional project assumptions / site information",
+                placeholder=(
+                    "Enter coordinates, parcel information, proposed "
+                    "interconnection voltage, export/import requirements, "
+                    "target COD or any other relevant information."
+                ),
+                height=100,
+                key=f"duke_site_notes_{_duke_code}",
+            )
+
+        # --------------------------------------------------------
+        # REPORT UPLOAD
+        # --------------------------------------------------------
+        st.markdown("### 2. Upload annual cluster study reports")
+        st.caption(
+            "You can upload multiple reports for the selected utility, "
+            "including transmission, distribution, Phase 1, Phase 2, "
+            "appendices and supporting study documents."
+        )
+
+        _duke_uploads = st.file_uploader(
+            f"Upload {_duke_code} cluster study PDF report(s)",
+            type=["pdf"],
+            accept_multiple_files=True,
+            key=f"duke_cluster_pdf_{_duke_code}",
+        )
+
+        # --------------------------------------------------------
+        # ANALYSIS ENGINE
+        # --------------------------------------------------------
+        if _duke_uploads:
+            st.write(
+                f"**Uploaded documents:** {len(_duke_uploads)}"
+            )
+            for _duke_file in _duke_uploads:
+                st.caption(f"• {_duke_file.name}")
+
+        _duke_run_analysis = st.button(
+            f"Run {_duke_code} Cluster Study Analysis",
+            type="primary",
+            use_container_width=True,
+            disabled=not _duke_uploads,
+            key=f"duke_run_analysis_{_duke_code}",
+        )
+
+        def _duke_extract_pdf_pages(_uploaded_files):
+            """Extract searchable PDF text and tables with page references."""
+            import pdfplumber
+
+            _all_pages = []
+            _image_only_pages = []
+
+            for _file in _uploaded_files:
+                _file_bytes = _file.getvalue()
+
+                with pdfplumber.open(io.BytesIO(_file_bytes)) as _pdf:
+                    for _page_number, _page in enumerate(_pdf.pages, start=1):
+                        _page_text = _page.extract_text(
+                            x_tolerance=2,
+                            y_tolerance=3,
+                        ) or ""
+
+                        _table_blocks = []
+                        try:
+                            for _table in _page.extract_tables() or []:
+                                _rows = []
+                                for _row in _table:
+                                    _cells = [
+                                        str(_cell or "").replace(
+                                            "\n", " "
+                                        ).strip()
+                                        for _cell in (_row or [])
+                                    ]
+                                    if any(_cells):
+                                        _rows.append(" | ".join(_cells))
+
+                                if _rows:
+                                    _table_blocks.append(
+                                        "\n".join(_rows)
+                                    )
+                        except Exception:
+                            pass
+
+                        _combined = _page_text.strip()
+
+                        if _table_blocks:
+                            _combined += (
+                                "\n\nEXTRACTED TABLES:\n"
+                                + "\n\n".join(_table_blocks)
+                            )
+
+                        if not _combined.strip():
+                            if getattr(_page, "images", []):
+                                _image_only_pages.append(
+                                    f"{_file.name} — page {_page_number}"
+                                )
+                            _combined = (
+                                "[No selectable text extracted from this "
+                                "page. It may contain scanned tables, "
+                                "diagrams or image-based content.]"
+                            )
+
+                        _all_pages.append({
+                            "source": _file.name,
+                            "page": _page_number,
+                            "text": _combined,
+                        })
+
+            return _all_pages, _image_only_pages
+
+        def _duke_build_chunks(_pages, _max_chars=13000):
+            """Build text chunks without losing document and page references."""
+            _chunks = []
+            _current = ""
+
+            for _page in _pages:
+                _header = (
+                    f"\n\nSOURCE: {_page['source']} | "
+                    f"PDF PAGE: {_page['page']}\n"
+                )
+                _remaining = _header + _page["text"]
+
+                while _remaining:
+                    _space = _max_chars - len(_current)
+
+                    if _space <= len(_header) + 100:
+                        if _current.strip():
+                            _chunks.append(_current)
+                        _current = ""
+                        _space = _max_chars
+
+                    _piece = _remaining[:_space]
+                    _current += _piece
+                    _remaining = _remaining[len(_piece):]
+
+                    if _remaining:
+                        _chunks.append(_current)
+                        _current = ""
+
+            if _current.strip():
+                _chunks.append(_current)
+
+            return _chunks
+
+        def _duke_groq_call(_system_prompt, _user_prompt, _max_tokens=1000):
+            """Call the configured Groq model without exposing API credentials."""
+            _api_key = ""
+
+            try:
+                _api_key = str(
+                    st.secrets.get("GROQ_API_KEY", "")
+                ).strip().strip("\"'")
+                _model = str(
+                    st.secrets.get(
+                        "GROQ_MODEL",
+                        "openai/gpt-oss-20b",
                     )
-                    _map_html = _client_map.get_root().render().encode("utf-8")
-                    st.download_button(
-                        "Download interactive POI and constraint map (HTML)",
-                        data=_map_html,
-                        file_name=f"Sunstripe_SELECT_{_duke_code}_POI_Constraint_Map.html",
-                        mime="text/html",
-                        use_container_width=True,
-                        key=f"duke_download_client_map_{_duke_code}",
+                ).strip()
+            except Exception:
+                _model = "openai/gpt-oss-20b"
+
+            if not _api_key:
+                _api_key = os.getenv(
+                    "GROQ_API_KEY", ""
+                ).strip().strip("\"'")
+
+            if not _api_key:
+                raise RuntimeError(
+                    "GROQ_API_KEY is missing. Configure it in "
+                    "Streamlit Cloud → Settings → Secrets."
+                )
+
+            _response = requests.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {_api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": _model or "openai/gpt-oss-20b",
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": _system_prompt,
+                        },
+                        {
+                            "role": "user",
+                            "content": _user_prompt,
+                        },
+                    ],
+                    "temperature": 0.1,
+                    "max_completion_tokens": _max_tokens,
+                },
+                timeout=(10, 120),
+            )
+
+            if _response.status_code == 401:
+                raise RuntimeError(
+                    "Groq rejected the API key. Check GROQ_API_KEY."
+                )
+            if _response.status_code == 429:
+                raise RuntimeError(
+                    "Groq rate limit or quota reached. Try again later."
+                )
+
+            _response.raise_for_status()
+            _payload = _response.json()
+            _choices = _payload.get("choices", [])
+
+            if not _choices:
+                raise RuntimeError(
+                    "The AI service returned no analysis."
+                )
+
+            _answer = str(
+                _choices[0]["message"].get("content") or ""
+            ).strip()
+
+            if not _answer:
+                raise RuntimeError(
+                    "The AI service returned an empty response."
+                )
+
+            return _answer
+
+        # --------------------------------------------------------
+        # RUN MULTI-STAGE ANALYSIS
+        # --------------------------------------------------------
+        if _duke_run_analysis:
+            try:
+                for _duke_file_to_check in _duke_uploads:
+                    check_upload_size(_duke_file_to_check)
+
+                with st.spinner(
+                    "Extracting report text, tables and page references..."
+                ):
+                    _duke_pages, _duke_image_pages = (
+                        _duke_extract_pdf_pages(_duke_uploads)
                     )
 
+                _duke_total_chars = sum(
+                    len(_p["text"]) for _p in _duke_pages
+                )
+
+                if _duke_total_chars < 1000:
+                    st.error(
+                        "Insufficient searchable text was extracted. "
+                        "Please upload a searchable PDF or an OCR-processed "
+                        "version of the report."
+                    )
+                    st.stop()
+
+                _duke_chunks = _duke_build_chunks(_duke_pages)
+
+                if len(_duke_chunks) > 30:
+                    st.error(
+                        f"This upload generated {len(_duke_chunks)} "
+                        "analysis sections. The current processing limit "
+                        "is 30 sections. Split the report into smaller "
+                        "PDF groups and analyse them separately."
+                    )
+                    st.stop()
+
+                _duke_project_context = f"""
+UTILITY: {_duke_code}
+
+PROJECT NAME: {_duke_site_name or "Not provided"}
+PROJECT LOCATION: {_duke_project_location or "Not provided"}
+PROJECT TYPE: {_duke_project_type}
+PROJECT MW: {_duke_project_mw if _duke_project_mw > 0 else "Not provided"}
+PROJECT MWH: {_duke_project_mwh if _duke_project_mwh > 0 else "Not provided"}
+POTENTIAL POI: {_duke_poi or "Not provided"}
+BESS CHARGING MW: {_duke_bess_charge if _duke_bess_charge > 0 else "Not provided"}
+BESS DISCHARGING MW: {_duke_bess_discharge if _duke_bess_discharge > 0 else "Not provided"}
+ADDITIONAL ASSUMPTIONS: {_duke_site_notes or "None provided"}
+"""
+
+                _duke_extraction_prompt = """
+You are a senior US power systems engineer and interconnection
+consultant reviewing a DEC or DEP annual cluster study report.
+
+Extract only information supported by this document section.
+
+For every material finding, preserve:
+- Exact source document.
+- PDF page number.
+- Section, table or appendix reference where identifiable.
+- Whether the finding is utility-reported, calculated,
+  engineering interpretation, screening assumption or unavailable.
+
+Extract and organise:
+
+1. Cluster participants: project ID, technology, requested MW,
+   summer/winter MW, MWh, POI, substation, feeder, voltage,
+   study phase, service type, status and reported costs.
+
+2. DFAX: facility, line name, voltage, terminal substations,
+   contingency, generator, generator MW, DFAX percentage,
+   facility rating, MW impact, loading impact, cost allocation
+   and assigned upgrade.
+
+3. Transmission: normal/emergency ratings, pre/post-contingency
+   loading, N-1 issues, voltage violations, thermal headroom
+   where valid, overloaded facilities and operating scenarios.
+
+4. Distribution: substation, transformer, feeder, circuit,
+   DER penetration, voltage violations, conductor limitations,
+   protection, reverse power flow and upgrades.
+
+5. Network upgrades: assigned and contingent upgrades,
+   descriptions, affected facilities, costs, cost class,
+   lead times, dependencies and completion dates.
+
+6. NRIS and ERIS: assess separately. Extract deliverability
+   conclusions, operating restrictions and upgrade dependencies.
+
+7. Reactive power: power factor, leading/lagging Mvar,
+   inverter capability, STATCOM/SVC or capacitor requirements.
+
+8. Short circuit: breaker ratings, fault duty, incremental
+   contribution, breaker replacement and report thresholds.
+
+9. Stability: dynamic modelling, inverter models, contingencies,
+   voltage recovery and pending analysis.
+
+10. Affected systems: tie lines, DFAX screening thresholds,
+    neighbouring utilities, notification and study requirements.
+
+11. POI and station configuration: station arrangement,
+    breaker positions, line taps, switching stations,
+    multi-breaker requirements, land, access and ROW.
+
+12. Cost and schedule: direct allocations, shared upgrades,
+    contingent exposure, customer facilities, estimate class,
+    lead time, critical dependencies and restudy exposure.
+
+13. Technology implications: solar, wind, standalone BESS,
+    hybrid solar+BESS and large loads, where relevant.
+
+14. Engineering calculations: preserve sign conventions.
+    MW impact = generator MW × DFAX expressed as a decimal.
+    Loading impact = MW impact / facility MVA rating × 100.
+    Cost allocation must follow the utility's documented method.
+    Never calculate where inputs or methodology are missing.
+
+Do not invent DFAX, MW impact, ratings, costs, headroom,
+available capacity, queue positions or dates.
+
+Do not transfer another generator's DFAX to a candidate POI
+merely because the locations are geographically close.
+
+For BESS, distinguish charging from discharging. Do not assume
+a generation DFAX is valid for charging.
+
+Keep DEC and DEP data separate.
+
+Return concise, structured evidence notes. Preserve source
+page numbers. Identify missing or unreadable information.
+"""
+
+                _duke_chunk_findings = []
+                _duke_progress = st.progress(0.0)
+                _duke_status = st.empty()
+
+                for _chunk_index, _chunk in enumerate(
+                    _duke_chunks, start=1
+                ):
+                    _duke_status.write(
+                        f"Analysing report section "
+                        f"{_chunk_index} of {len(_duke_chunks)}..."
+                    )
+
+                    _chunk_prompt = f"""
+UTILITY AND PROJECT CONTEXT:
+{_duke_project_context}
+
+DOCUMENT SECTION {_chunk_index}/{len(_duke_chunks)}:
+
+{_chunk}
+
+Extract the findings using the required engineering categories.
+Cite the source document and PDF page for every finding.
+Do not make conclusions that require information outside
+this document section. Identify missing data explicitly.
+"""
+
+                    _chunk_result = _duke_groq_call(
+                        _duke_extraction_prompt,
+                        _chunk_prompt,
+                        _max_tokens=900,
+                    )
+
+                    _duke_chunk_findings.append(
+                        f"\n\nEXTRACTED SECTION {_chunk_index}\n"
+                        f"{_chunk_result}"
+                    )
+
+                    _duke_progress.progress(
+                        _chunk_index / len(_duke_chunks)
+                    )
+
+                _duke_status.write(
+                    "Combining extracted evidence into the final "
+                    "interconnection assessment..."
+                )
+
+                _duke_synthesis_prompt = """
+You are the lead interconnection engineering analyst for
+Sunstripe SELECT.
+
+Prepare a comprehensive developer-grade Cluster Study and
+Interconnection Intelligence Assessment for the selected
+DEC or DEP utility using only the extracted evidence.
+
+The final report must contain:
+
+A. Executive interconnection intelligence summary.
+B. Document identification, study phase, year and assumptions.
+C. Cluster participant and generation queue intelligence.
+D. Technology mix and project concentration by POI, station
+   and feeder, where the data supports it.
+E. Consolidated DFAX database and ranking.
+F. MW impact and loading impact calculations, with formulas.
+G. Critical transmission facilities and thermal constraints.
+H. Voltage, contingency and N-1 analysis.
+I. Distribution feeder, transformer and DER penetration analysis.
+J. Assigned network upgrade register.
+K. Contingent upgrade register and dependencies.
+L. NRIS versus ERIS assessment.
+M. BESS charging-versus-discharging assessment, where relevant.
+N. Reactive power and power factor requirements.
+O. Short circuit and breaker duty assessment.
+P. Stability and dynamic performance assessment.
+Q. Affected-system and neighbouring utility exposure.
+R. POI and station configuration assessment.
+S. Multi-breaker switching station and land requirements,
+   where applicable and supported by the report.
+T. Financial exposure: assigned, contingent, customer-owned
+   and other costs, without double counting.
+U. Interconnection critical-path and schedule risk.
+V. Technology-specific site analysis.
+W. Site-specific risk matrix.
+X. Transparent 100-point development attractiveness score,
+   using the following weights:
+   - POI suitability: 15
+   - DFAX exposure: 15
+   - Thermal and voltage: 15
+   - Upgrade and cost exposure: 20
+   - Schedule and dependencies: 15
+   - Distribution capacity: 10
+   - Protection, reactive power and stability: 5
+   - Data confidence: 5
+Y. Potential POI ranking, where sufficient evidence exists.
+Z. Recommended developer actions and utility questions.
+AA. Missing data register.
+AB. Final development recommendation:
+    PRIORITISE / ADVANCE WITH CONDITIONS /
+    HOLD FOR FURTHER STUDY / DEPRIORITISE / REJECT.
+
+Mandatory analytical rules:
+
+- Keep utility-reported data separate from calculations,
+  engineering interpretation and screening assumptions.
+- Never invent missing values.
+- Preserve DFAX sign conventions and utility cost-allocation
+  methodology.
+- Do not confuse DFAX, MW impact, actual loading, incremental
+  loading, thermal headroom and available capacity.
+- Do not call queue MW available grid capacity.
+- Do not call ERIS unrestricted firm deliverability.
+- Do not infer load-serving capacity from generator studies.
+- Do not classify missing information as a passed study.
+- Do not reject a site simply because information is missing.
+- Distinguish assigned from contingent upgrades.
+- Distinguish project-attributed cost from total cluster cost.
+- Use only applicable report-specific thresholds.
+- For every material finding, cite document name and PDF page.
+- If a requested analysis cannot be supported, state exactly
+  what utility data or network model is required.
+- Do not compare DEC and DEP findings as if their study
+  assumptions and cost bases are automatically equivalent.
+
+The report should be detailed, technically defensible,
+commercially useful and suitable for renewable energy
+developers, IPPs, engineering teams and investment teams.
+"""
+
+                _duke_evidence_text = "\n".join(
+                    _duke_chunk_findings
+                )
+
+                _duke_final_prompt = f"""
+SELECTED UTILITY:
+{_duke_code}
+
+PROJECT SCENARIO:
+{_duke_project_context}
+
+UPLOADED SOURCE DOCUMENTS:
+{", ".join(_f.name for _f in _duke_uploads)}
+
+EXTRACTED PAGE-REFERENCED EVIDENCE:
+{_duke_evidence_text}
+
+Prepare the full final assessment now. Maintain source
+traceability. Do not invent missing engineering values.
+"""
+
+                _duke_final_report = _duke_groq_call(
+                    _duke_synthesis_prompt,
+                    _duke_final_prompt,
+                    _max_tokens=6000,
+                )
+
+                st.session_state[
+                    f"duke_cluster_result_{_duke_code}"
+                ] = _duke_final_report
+
+                st.session_state[
+                    f"duke_cluster_sources_{_duke_code}"
+                ] = ", ".join(
+                    _f.name for _f in _duke_uploads
+                )
+
+                st.session_state[
+                    f"duke_cluster_image_pages_{_duke_code}"
+                ] = _duke_image_pages
+
+                st.session_state[
+                    f"duke_cluster_page_refs_{_duke_code}"
+                ] = [
+                    {"Source Document": _page["source"], "PDF Page": _page["page"]}
+                    for _page in _duke_pages
+                ]
+                st.session_state[
+                    f"duke_cluster_project_details_{_duke_code}"
+                ] = {
+                    "Utility": _duke_code,
+                    "Project / site name": _duke_site_name or "Not provided",
+                    "Project technology": _duke_project_type,
+                    "Project capacity (MW)": _duke_project_mw,
+                    "BESS energy capacity (MWh)": _duke_project_mwh,
+                    "Project location": _duke_project_location or "Not provided",
+                    "Potential POI": _duke_poi or "Not provided",
+                    "BESS charging power (MW)": _duke_bess_charge,
+                    "BESS discharging power (MW)": _duke_bess_discharge,
+                    "Additional assumptions": _duke_site_notes or "None provided",
+                }
+
+                _duke_status.success(
+                    "Cluster study analysis completed."
+                )
+
+            except ImportError:
+                st.error(
+                    "PDF extraction package is missing. Add "
+                    "'pdfplumber>=0.11.0' to requirements.txt "
+                    "and redeploy the app."
+                )
+            except Exception as _duke_error:
+                st.error(
+                    f"Could not complete the {_duke_code} analysis: "
+                    f"{_duke_error}"
+                )
+
+        # --------------------------------------------------------
+        # DISPLAY AND DOWNLOAD FINAL REPORT
+        # --------------------------------------------------------
+        _duke_saved_result = st.session_state.get(
+            f"duke_cluster_result_{_duke_code}"
+        )
+
+        if _duke_saved_result:
+            st.markdown("---")
+            st.markdown("### 3. Cluster Study Intelligence Report")
+
             st.caption(
-                "Engineering limitation: this module extracts selectable "
-                "PDF text and tables. It does not perform OCR on scanned "
-                "pages or independently run power-flow, short-circuit or "
-                "stability simulations. AI-generated findings must be "
-                "checked against the original utility report and "
-                "engineering model results."
+                "Source documents: "
+                + st.session_state.get(
+                    f"duke_cluster_sources_{_duke_code}", ""
+                )
             )
+
+            _duke_image_pages_saved = st.session_state.get(
+                f"duke_cluster_image_pages_{_duke_code}", []
+            )
+
+            if _duke_image_pages_saved:
+                st.warning(
+                    "Some PDF pages contained image-only content "
+                    "that could not be extracted as text. Review "
+                    "these pages manually before relying on the "
+                    "assessment: "
+                    + "; ".join(_duke_image_pages_saved)
+                )
+
+            st.markdown(_duke_saved_result)
+
+            st.download_button(
+                "Download full cluster study assessment",
+                data=_duke_saved_result.encode("utf-8"),
+                file_name=(
+                    f"Sunstripe_SELECT_{_duke_code}_"
+                    "Cluster_Study_Analysis.md"
+                ),
+                mime="text/markdown",
+                use_container_width=True,
+                key=f"duke_cluster_download_{_duke_code}",
+            )
+
+        # --------------------------------------------------------
+        # CLIENT DELIVERABLES — PDF, EXCEL DATABASE AND POI MAP
+        # This block is intentionally confined to the DEC / DEP workflow.
+        # --------------------------------------------------------
+        _duke_saved_result = st.session_state.get(
+            f"duke_cluster_result_{_duke_code}"
+        )
+
+        if _duke_saved_result:
+            st.markdown("---")
+            st.markdown("### 4. Client deliverables")
+            st.caption(
+                "Generate the executive engineering report, structured "
+                "interconnection workbook and geographic POI / constraint map "
+                "from the report and source datasets currently loaded for this utility."
+            )
+
+            _deliverable_tab_pdf, _deliverable_tab_excel, _deliverable_tab_map = st.tabs([
+                "Executive engineering report (PDF)",
+                "Interconnection database (Excel)",
+                "POI and constraint map",
+            ])
+
+            # Build source tables only from data actually loaded in the existing workflow.
+            _deliverable_poi_df = locals().get("_duke_df")
+            if not isinstance(_deliverable_poi_df, pd.DataFrame):
+                _deliverable_poi_df = pd.DataFrame()
+            _deliverable_constraints_df = locals().get("_duke_constraints_df")
+            if not isinstance(_deliverable_constraints_df, pd.DataFrame):
+                _deliverable_constraints_df = pd.DataFrame()
+            _deliverable_queue_df = locals().get("queue_data")
+            if not isinstance(_deliverable_queue_df, pd.DataFrame):
+                _deliverable_queue_df = pd.DataFrame()
+
+            def _deliverable_export_frame(_frame):
+                """Remove UI-only fields and convert complex cells to Excel-safe text."""
+                if not isinstance(_frame, pd.DataFrame) or _frame.empty:
+                    return pd.DataFrame()
+                _clean = _frame.copy()
+                _internal_cols = [
+                    _c for _c in _clean.columns
+                    if str(_c).startswith("_sunstripe_")
+                    and str(_c) not in {"_sunstripe_map_lat", "_sunstripe_map_lon"}
+                ]
+                if _internal_cols:
+                    _clean = _clean.drop(columns=_internal_cols, errors="ignore")
+                if "_sunstripe_map_lat" in _clean.columns:
+                    _clean["Latitude (mapped)"] = _clean["_sunstripe_map_lat"]
+                    _clean = _clean.drop(columns=["_sunstripe_map_lat"])
+                if "_sunstripe_map_lon" in _clean.columns:
+                    _clean["Longitude (mapped)"] = _clean["_sunstripe_map_lon"]
+                    _clean = _clean.drop(columns=["_sunstripe_map_lon"])
+                for _column in _clean.columns:
+                    if _clean[_column].dtype == "object":
+                        _clean[_column] = _clean[_column].map(
+                            lambda _v: json.dumps(_v, ensure_ascii=False, default=str)
+                            if isinstance(_v, (dict, list, tuple, set)) else _v
+                        )
+                return _clean
+
+            def _deliverable_has_value(_value):
+                if _value is None:
+                    return False
+                try:
+                    if pd.isna(_value):
+                        return False
+                except (TypeError, ValueError):
+                    pass
+                return str(_value).strip().lower() not in {"", "nan", "none", "null", "n/a"}
+
+            def _deliverable_parse_report_tables(_markdown):
+                """Read Markdown tables from the AI assessment without inventing rows."""
+                _lines = str(_markdown or "").splitlines()
+                _heading = "Assessment findings"
+                _found = []
+                _index = 0
+
+                def _split_markdown_row(_line):
+                    return [
+                        _cell.strip().replace("<br>", " ").replace("<br/>", " ")
+                        for _cell in _line.strip().strip("|").split("|")
+                    ]
+
+                while _index < len(_lines):
+                    _line = _lines[_index].strip()
+                    _heading_match = re.match(r"^#{1,6}\s*(.+)$", _line)
+                    if _heading_match:
+                        _heading = re.sub(r"[*_`]", "", _heading_match.group(1)).strip()
+                    elif "|" not in _line and len(_line) < 140 and any(
+                        _term in _line.lower()
+                        for _term in ("dfax", "upgrade", "cost", "financial exposure", "cluster participant", "project queue", "constraint", "contingency")
+                    ):
+                        _heading = re.sub(r"[*_`]", "", _line).strip().strip(":")
+                    if (
+                        "|" in _line
+                        and _index + 1 < len(_lines)
+                        and "|" in _lines[_index + 1]
+                    ):
+                        _headers = _split_markdown_row(_line)
+                        _separator = _split_markdown_row(_lines[_index + 1].strip())
+                        _is_separator = (
+                            len(_headers) >= 2
+                            and len(_separator) == len(_headers)
+                            and all(re.fullmatch(r":?-{3,}:?", _cell.replace(" ", "")) for _cell in _separator)
+                        )
+                        if _is_separator:
+                            _rows = []
+                            _index += 2
+                            while _index < len(_lines) and "|" in _lines[_index]:
+                                _cells = _split_markdown_row(_lines[_index].strip())
+                                if len(_cells) == len(_headers):
+                                    _rows.append(_cells)
+                                _index += 1
+                            if _rows:
+                                _table = pd.DataFrame(_rows, columns=_headers)
+                                _table["Assessment Section"] = _heading
+                                _found.append((_heading, _table))
+                            continue
+                    _index += 1
+                return _found
+
+            _deliverable_report_tables = _deliverable_parse_report_tables(_duke_saved_result)
+            _deliverable_report_constraint_frames = [
+                _frame.copy()
+                for _heading, _frame in _deliverable_report_tables
+                if any(
+                    _term in re.sub(r"[^a-z0-9]+", " ", str(_heading) + " " + " ".join(map(str, _frame.columns))).lower()
+                    for _term in ("constraint", "contingency", "monitored facility", "facility loading")
+                )
+            ]
+            _deliverable_report_queue_frames = [
+                _frame.copy()
+                for _heading, _frame in _deliverable_report_tables
+                if any(
+                    _term in re.sub(r"[^a-z0-9]+", " ", str(_heading) + " " + " ".join(map(str, _frame.columns))).lower()
+                    for _term in ("queue", "cluster participant", "project participant")
+                )
+            ]
+
+            def _deliverable_build_register(_tables, _trigger_terms, _context_terms):
+                """Extract rows with source-populated register fields; never synthesize values."""
+                _parts = []
+                for _table_name, _raw_frame in _tables:
+                    if not isinstance(_raw_frame, pd.DataFrame) or _raw_frame.empty:
+                        continue
+                    _trigger_cols = [
+                        _c for _c in _raw_frame.columns
+                        if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in _trigger_terms)
+                    ]
+                    if not _trigger_cols:
+                        continue
+                    _context_cols = [
+                        _c for _c in _raw_frame.columns
+                        if _c in _trigger_cols or any(
+                            _term in re.sub(r"[^a-z0-9]", "", str(_c).lower())
+                            for _term in _context_terms
+                        )
+                    ]
+                    _matched = _raw_frame[_raw_frame[_trigger_cols].apply(
+                        lambda _row: any(_deliverable_has_value(_value) for _value in _row), axis=1
+                    )].copy()
+                    if not _matched.empty:
+                        _matched.insert(0, "Source Table", _table_name)
+                        _parts.append(_matched[_matched.columns[:1].tolist() + _context_cols])
+                if _parts:
+                    return _deliverable_export_frame(pd.concat(_parts, ignore_index=True, sort=False))
+                return pd.DataFrame({"Status": ["No matching populated fields were found in the uploaded source tables."]})
+
+            _deliverable_sources = st.session_state.get(
+                f"duke_cluster_sources_{_duke_code}", ""
+            )
+            _deliverable_project_details = st.session_state.get(
+                f"duke_cluster_project_details_{_duke_code}", {}
+            )
+            if not isinstance(_deliverable_project_details, dict):
+                _deliverable_project_details = {}
+            _deliverable_source_files = [
+                _name.strip() for _name in str(_deliverable_sources).split(",") if _name.strip()
+            ]
+            _deliverable_page_refs = st.session_state.get(
+                f"duke_cluster_page_refs_{_duke_code}", []
+            )
+            _deliverable_reference_rows = list(_deliverable_page_refs) if _deliverable_page_refs else []
+            if not _deliverable_reference_rows:
+                _deliverable_reference_rows = [
+                    {
+                        "Source Document": _name,
+                        "PDF Page": "Page citations are embedded in the assessment report",
+                    }
+                    for _name in _deliverable_source_files
+                ]
+            if _deliverable_reference_rows:
+                _deliverable_reference_rows = [
+                    {**_row, "Utility": _duke_code, "Reference Note": "Page-level source traceability is cited in the cluster assessment."}
+                    for _row in _deliverable_reference_rows
+                ]
+            else:
+                _deliverable_reference_rows = [{
+                    "Utility": _duke_code,
+                    "Source Document": "Not available",
+                    "PDF Page": "Not available",
+                    "Reference Note": "No source-document reference index was saved.",
+                }]
+
+            with _deliverable_tab_pdf:
+                st.markdown("#### Executive engineering report")
+                st.caption(
+                    "Includes the project decision summary, technical findings, "
+                    "risk and upgrade exposure, source documents and final recommendation."
+                )
+                st.write(
+                    "The PDF reproduces the completed cluster-study assessment and "
+                    "the project assumptions entered above."
+                )
+
+                _pdf_project_fields = [
+                    ("Utility", _duke_code),
+                    ("Project / site name", _deliverable_project_details.get("Project / site name", "Not provided")),
+                    ("Project technology", _deliverable_project_details.get("Project technology", "Not provided")),
+                    ("Project capacity (MW)", _deliverable_project_details.get("Project capacity (MW)", "Not provided")),
+                    ("BESS energy capacity (MWh)", _deliverable_project_details.get("BESS energy capacity (MWh)", "Not provided")),
+                    ("Project location", _deliverable_project_details.get("Project location", "Not provided")),
+                    ("Potential POI", _deliverable_project_details.get("Potential POI", "Not provided")),
+                    ("BESS charging power (MW)", _deliverable_project_details.get("BESS charging power (MW)", "Not provided")),
+                    ("BESS discharging power (MW)", _deliverable_project_details.get("BESS discharging power (MW)", "Not provided")),
+                    ("Additional assumptions", _deliverable_project_details.get("Additional assumptions", "None provided")),
+                    ("Source documents", _deliverable_sources or "Not available"),
+                ]
+
+                if st.button(
+                    "Prepare executive engineering PDF",
+                    use_container_width=True,
+                    key=f"duke_prepare_client_pdf_{_duke_code}",
+                ):
+                    try:
+                        import unicodedata
+
+                        class _SunstripeClientPDF(FPDF):
+                            def footer(self):
+                                self.set_y(-12)
+                                self.set_font("Helvetica", "", 8)
+                                self.set_text_color(105, 105, 112)
+                                self.cell(0, 6, f"Sunstripe SELECT | {_duke_code} | Page {self.page_no()}", align="C")
+
+                        def _pdf_safe_text(_value):
+                            _normal = unicodedata.normalize("NFKD", str(_value))
+                            return _normal.encode("latin-1", "replace").decode("latin-1")
+
+                        _client_pdf = _SunstripeClientPDF()
+                        _client_pdf.set_title(f"Sunstripe SELECT {_duke_code} Cluster Study Assessment")
+                        _client_pdf.set_author("Sunstripe SELECT")
+                        _client_pdf.set_margins(15, 15, 15)
+                        _client_pdf.set_auto_page_break(auto=True, margin=17)
+                        _client_pdf.add_page()
+                        _client_pdf.set_fill_color(5, 7, 20)
+                        _client_pdf.set_text_color(255, 255, 255)
+                        _client_pdf.set_font("Helvetica", "B", 19)
+                        _client_pdf.cell(0, 12, _pdf_safe_text("SUNSTRIPE SELECT"), ln=1)
+                        _client_pdf.set_text_color(232, 57, 45)
+                        _client_pdf.set_font("Helvetica", "B", 14)
+                        _client_pdf.multi_cell(0, 8, _pdf_safe_text(f"{_duke_code} Cluster Study & Interconnection Intelligence Assessment"), new_x="LMARGIN", new_y="NEXT")
+                        _client_pdf.set_text_color(70, 70, 78)
+                        _client_pdf.set_font("Helvetica", "", 9)
+                        _client_pdf.multi_cell(0, 5, _pdf_safe_text(f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M')} | Source documents: {_deliverable_sources or 'Not available'}"), new_x="LMARGIN", new_y="NEXT")
+                        _client_pdf.ln(3)
+
+                        _client_pdf.set_text_color(5, 7, 20)
+                        _client_pdf.set_font("Helvetica", "B", 12)
+                        _client_pdf.cell(0, 8, _pdf_safe_text("Project details and assumptions"), ln=1)
+                        _client_pdf.set_font("Helvetica", "", 9)
+                        for _field, _value in _pdf_project_fields:
+                            _client_pdf.set_font("Helvetica", "B", 9)
+                            _client_pdf.write(5, _pdf_safe_text(f"{_field}: "))
+                            _client_pdf.set_font("Helvetica", "", 9)
+                            _client_pdf.multi_cell(0, 5, _pdf_safe_text(_value), new_x="LMARGIN", new_y="NEXT")
+                        _client_pdf.ln(3)
+                        _client_pdf.set_font("Helvetica", "B", 13)
+                        _client_pdf.set_text_color(232, 57, 45)
+                        _client_pdf.cell(0, 9, _pdf_safe_text("Cluster study intelligence assessment"), ln=1)
+
+                        for _report_line in str(_duke_saved_result).splitlines():
+                            _trimmed = _report_line.strip()
+                            if not _trimmed:
+                                _client_pdf.ln(2)
+                                continue
+                            if _trimmed.startswith("```") or re.fullmatch(r"[-|: ]{3,}", _trimmed):
+                                continue
+                            _heading_match = re.match(r"^(#{1,6})\s*(.*)$", _trimmed)
+                            if _heading_match:
+                                _client_pdf.ln(2)
+                                _client_pdf.set_text_color(5, 7, 20)
+                                _client_pdf.set_font("Helvetica", "B", max(10, 14 - len(_heading_match.group(1))))
+                                _client_pdf.multi_cell(0, 6, _pdf_safe_text(re.sub(r"[*_`]", "", _heading_match.group(2))), new_x="LMARGIN", new_y="NEXT")
+                                _client_pdf.set_font("Helvetica", "", 9)
+                                continue
+                            _body = re.sub(r"[*_`]", "", _trimmed)
+                            _body = _body.replace("|", "  |  ")
+                            if _body.startswith(("- ", "* ")):
+                                _body = "- " + _body[2:]
+                            _client_pdf.set_text_color(35, 35, 42)
+                            _client_pdf.set_font("Helvetica", "", 8.5)
+                            _client_pdf.multi_cell(0, 4.7, _pdf_safe_text(_body), new_x="LMARGIN", new_y="NEXT")
+
+                        _client_pdf.ln(3)
+                        _client_pdf.set_font("Helvetica", "B", 9)
+                        _client_pdf.set_text_color(160, 35, 30)
+                        _client_pdf.multi_cell(
+                            0, 5,
+                            _pdf_safe_text(
+                                "Engineering reliance note: This assessment is based on uploaded documents and available source tables. "
+                                "It is not a substitute for utility-approved studies, validated network models or independent engineering review. "
+                                "Missing data is not evidence of available capacity or a passed study."
+                            ),
+                            new_x="LMARGIN",
+                            new_y="NEXT",
+                        )
+                        _pdf_output = _client_pdf.output(dest="S")
+                        _pdf_bytes = _pdf_output.encode("latin-1") if isinstance(_pdf_output, str) else bytes(_pdf_output)
+                        st.session_state[f"duke_client_pdf_{_duke_code}"] = _pdf_bytes
+                        st.success("Executive engineering PDF prepared.")
+                    except Exception as _pdf_error:
+                        st.error(f"Could not prepare the PDF: {_pdf_error}")
+
+                _saved_pdf_bytes = st.session_state.get(f"duke_client_pdf_{_duke_code}")
+                if _saved_pdf_bytes:
+                    st.download_button(
+                        "Download executive engineering report (PDF)",
+                        data=_saved_pdf_bytes,
+                        file_name=f"Sunstripe_SELECT_{_duke_code}_Executive_Engineering_Report.pdf",
+                        mime="application/pdf",
+                        use_container_width=True,
+                        key=f"duke_download_client_pdf_{_duke_code}",
+                    )
+
+            with _deliverable_tab_excel:
+                st.markdown("#### Interconnection database")
+                st.caption(
+                    "One workbook with source-backed DFAX, facility, queue, "
+                    "upgrade, cost, POI and source-reference registers."
+                )
+                if st.button(
+                    "Prepare interconnection Excel workbook",
+                    use_container_width=True,
+                    key=f"duke_prepare_client_excel_{_duke_code}",
+                ):
+                    try:
+                        _tables_for_registers = [
+                            ("POI Study Data", _deliverable_poi_df),
+                            ("Facility Constraints", _deliverable_constraints_df),
+                            ("Project Queue", _deliverable_queue_df),
+                        ]
+                        _report_queue_frames = []
+                        _report_constraint_frames = []
+                        for _report_heading, _report_table in _deliverable_report_tables:
+                            _heading_and_columns = (
+                                str(_report_heading) + " " + " ".join(map(str, _report_table.columns))
+                            ).lower()
+                            _normalised_report_text = re.sub(r"[^a-z0-9]+", " ", _heading_and_columns)
+                            _register_table = _report_table.copy()
+                            if "dfax" in _normalised_report_text:
+                                _register_table["DFAX assessment section"] = _report_heading
+                                _tables_for_registers.append((f"AI report: {_report_heading}", _register_table))
+                            if any(_term in _normalised_report_text for _term in ("upgrade", "reinforcement", "network modification")):
+                                _register_table["Upgrade assessment section"] = _report_heading
+                                _tables_for_registers.append((f"AI report: {_report_heading}", _register_table))
+                            if any(_term in _normalised_report_text for _term in ("cost", "financial", "allocation", "estimate")):
+                                _register_table["Cost assessment section"] = _report_heading
+                                _tables_for_registers.append((f"AI report: {_report_heading}", _register_table))
+                            if any(_term in _normalised_report_text for _term in ("queue", "cluster participant", "project participant")):
+                                _report_queue_frames.append(_report_table.copy())
+                            if any(_term in _normalised_report_text for _term in ("constraint", "contingency", "monitored facility", "facility loading")):
+                                _report_constraint_frames.append(_report_table.copy())
+                        _deliverable_report_constraint_frames = _report_constraint_frames
+                        _dfax_register = _deliverable_build_register(
+                            _tables_for_registers,
+                            ("dfax",),
+                            ("facility", "contingency", "generator", "project", "poi", "bus", "voltage", "rating", "loading", "impact", "source", "page"),
+                        )
+                        _upgrade_register = _deliverable_build_register(
+                            _tables_for_registers,
+                            ("upgrade", "reinforcement", "networkmodification"),
+                            ("facility", "contingency", "project", "poi", "bus", "description", "cost", "mw", "mva", "voltage", "schedule", "leadtime", "source", "page"),
+                        )
+                        _cost_register = _deliverable_build_register(
+                            _tables_for_registers,
+                            ("cost", "estimate", "allocation", "amount", "budget", "usd", "dollar"),
+                            ("facility", "contingency", "project", "poi", "bus", "upgrade", "description", "category", "class", "share", "source", "page"),
+                        )
+
+                        _poi_export = _deliverable_export_frame(_deliverable_poi_df)
+                        _constraint_source_frames = [
+                            _frame for _frame in [_deliverable_constraints_df] + _report_constraint_frames
+                            if isinstance(_frame, pd.DataFrame) and not _frame.empty
+                        ]
+                        _queue_source_frames = [
+                            _frame for _frame in [_deliverable_queue_df] + _report_queue_frames
+                            if isinstance(_frame, pd.DataFrame) and not _frame.empty
+                        ]
+                        _constraint_combined = pd.concat(_constraint_source_frames, ignore_index=True, sort=False) if _constraint_source_frames else pd.DataFrame()
+                        _queue_combined = pd.concat(_queue_source_frames, ignore_index=True, sort=False) if _queue_source_frames else pd.DataFrame()
+                        _constraint_export = _deliverable_export_frame(_constraint_combined)
+                        _queue_export = _deliverable_export_frame(_queue_combined)
+                        if _poi_export.empty:
+                            _poi_export = pd.DataFrame({"Status": ["No POI study dataset was loaded for this utility."]})
+                        if _constraint_export.empty:
+                            _constraint_export = pd.DataFrame({"Status": ["No separate monitored-facility / contingency table was loaded."]})
+                        if _queue_export.empty:
+                            _queue_export = pd.DataFrame({"Status": ["No project queue file was loaded in the interconnection queue uploader."]})
+                        _reference_export = _deliverable_export_frame(pd.DataFrame(_deliverable_reference_rows))
+                        _overview_export = pd.DataFrame([
+                            {"Field": "Utility", "Value": _duke_code},
+                            {"Field": "Project / site", "Value": _deliverable_project_details.get("Project / site name", "Not provided")},
+                            {"Field": "Technology", "Value": _deliverable_project_details.get("Project technology", "Not provided")},
+                            {"Field": "Project capacity (MW)", "Value": _deliverable_project_details.get("Project capacity (MW)", "Not provided")},
+                            {"Field": "Project energy capacity (MWh)", "Value": _deliverable_project_details.get("BESS energy capacity (MWh)", "Not provided")},
+                            {"Field": "Project location", "Value": _deliverable_project_details.get("Project location", "Not provided")},
+                            {"Field": "Potential POI", "Value": _deliverable_project_details.get("Potential POI", "Not provided")},
+                            {"Field": "Source documents", "Value": _deliverable_sources or "Not available"},
+                            {"Field": "Engineering assessment", "Value": "See PDF / in-app cluster report. Missing source data is not inferred."},
+                        ])
+
+                        from openpyxl.styles import Alignment as _XLAlignment, Font as _XLFont, PatternFill as _XLPatternFill
+
+                        _excel_buffer = io.BytesIO()
+                        with pd.ExcelWriter(_excel_buffer, engine="openpyxl") as _writer:
+                            _overview_export.to_excel(_writer, sheet_name="Project Overview", index=False)
+                            _dfax_register.to_excel(_writer, sheet_name="DFAX Register", index=False)
+                            _constraint_export.to_excel(_writer, sheet_name="Facility Constraints", index=False)
+                            _queue_export.to_excel(_writer, sheet_name="Project Queue", index=False)
+                            _upgrade_register.to_excel(_writer, sheet_name="Upgrade Register", index=False)
+                            _cost_register.to_excel(_writer, sheet_name="Cost Register", index=False)
+                            _poi_export.to_excel(_writer, sheet_name="POI Study Data", index=False)
+                            _reference_export.to_excel(_writer, sheet_name="Source References", index=False)
+                            for _sheet in _writer.book.worksheets:
+                                _sheet.freeze_panes = "A2"
+                                _sheet.auto_filter.ref = _sheet.dimensions
+                                for _cells in _sheet.columns:
+                                    _max_len = max(
+                                        (len(str(_cell.value)) if _cell.value is not None else 0 for _cell in _cells),
+                                        default=10,
+                                    )
+                                    _sheet.column_dimensions[_cells[0].column_letter].width = min(max(_max_len + 2, 12), 48)
+                                for _cell in _sheet[1]:
+                                    _cell.font = _XLFont(name="Inter", size=10, bold=True, color="FFFFFF")
+                                    _cell.fill = _XLPatternFill("solid", fgColor="050714")
+                                    _cell.alignment = _XLAlignment(wrap_text=True, vertical="center")
+                                _sheet.row_dimensions[1].height = 30
+                        _excel_buffer.seek(0)
+                        st.session_state[f"duke_client_excel_{_duke_code}"] = _excel_buffer.getvalue()
+                        st.success("Interconnection database workbook prepared.")
+                    except Exception as _excel_error:
+                        st.error(f"Could not prepare the Excel workbook: {_excel_error}")
+
+                _saved_excel_bytes = st.session_state.get(f"duke_client_excel_{_duke_code}")
+                if _saved_excel_bytes:
+                    st.download_button(
+                        "Download interconnection database (Excel)",
+                        data=_saved_excel_bytes,
+                        file_name=f"Sunstripe_SELECT_{_duke_code}_Interconnection_Database.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        use_container_width=True,
+                        key=f"duke_download_client_excel_{_duke_code}",
+                    )
+                st.caption(
+                    "Registers are populated only from the loaded source tables. "
+                    "If a DFAX, upgrade or cost register has no matching source fields, "
+                    "the workbook says so rather than creating values."
+                )
+
+            with _deliverable_tab_map:
+                st.markdown("#### POI and network constraint map")
+                st.caption(
+                    "Maps candidate project coordinates, POI / substation records, "
+                    "monitored constraints and transmission geometry only where "
+                    "verified geographic data is available in the uploaded sources."
+                )
+
+                def _deliverable_project_coordinates(_text):
+                    """Accept only explicitly labelled latitude/longitude coordinates."""
+                    _value = str(_text or "")
+                    _patterns = [
+                        r"lat(?:itude)?\s*[:=]\s*(-?\d+(?:\.\d+)?)\D{1,35}lon(?:gitude)?\s*[:=]\s*(-?\d+(?:\.\d+)?)",
+                        r"(?:coordinates?|coords?)\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*[,;/]\s*(-?\d+(?:\.\d+)?)",
+                    ]
+                    for _pattern in _patterns:
+                        _match = re.search(_pattern, _value, flags=re.IGNORECASE)
+                        if _match:
+                            try:
+                                _lat, _lon = float(_match.group(1)), float(_match.group(2))
+                            except (TypeError, ValueError):
+                                continue
+                            if -90 <= _lat <= 90 and -180 <= _lon <= 180:
+                                return _lat, _lon
+                    return None
+
+                _poi_map_frame = locals().get("_duke_map_rows")
+                if not isinstance(_poi_map_frame, pd.DataFrame) or _poi_map_frame.empty:
+                    _poi_map_frame = _deliverable_poi_df.copy()
+                    if not _poi_map_frame.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_poi_map_frame.columns):
+                        _poi_map_frame = _poi_map_frame[
+                            pd.to_numeric(_poi_map_frame["_sunstripe_map_lat"], errors="coerce").between(-90, 90)
+                            & pd.to_numeric(_poi_map_frame["_sunstripe_map_lon"], errors="coerce").between(-180, 180)
+                        ].copy()
+                    elif not _poi_map_frame.empty:
+                        _poi_map_frame = pd.DataFrame()
+
+                # Map queue projects only when coordinates are present or can be
+                # joined by an exact POI / bus / substation identifier match.
+                _queue_map_frames = [
+                    _frame for _frame in [_deliverable_queue_df] + _deliverable_report_queue_frames
+                    if isinstance(_frame, pd.DataFrame) and not _frame.empty
+                ]
+                _queue_map_frame = pd.concat(_queue_map_frames, ignore_index=True, sort=False) if _queue_map_frames else pd.DataFrame()
+                _queue_lat_col = next((
+                    _c for _c in _queue_map_frame.columns
+                    if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"latitude", "lat", "projectlatitude", "facilitylatitude", "plantlatitude"}
+                    or "latitude" in re.sub(r"[^a-z0-9]", "", str(_c).lower())
+                ), None) if not _queue_map_frame.empty else None
+                _queue_lon_col = next((
+                    _c for _c in _queue_map_frame.columns
+                    if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"longitude", "lon", "lng", "projectlongitude", "facilitylongitude", "plantlongitude"}
+                    or "longitude" in re.sub(r"[^a-z0-9]", "", str(_c).lower())
+                ), None) if not _queue_map_frame.empty else None
+                if not _queue_map_frame.empty:
+                    if _queue_lat_col and _queue_lon_col:
+                        _queue_map_frame["_deliverable_lat"] = pd.to_numeric(_queue_map_frame[_queue_lat_col], errors="coerce")
+                        _queue_map_frame["_deliverable_lon"] = pd.to_numeric(_queue_map_frame[_queue_lon_col], errors="coerce")
+                    elif not _poi_map_frame.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_poi_map_frame.columns):
+                        _queue_poi_col = next((
+                            _c for _c in _queue_map_frame.columns
+                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("poiname", "pointofinterconnection", "substation", "interconnectionpoint", "poi", "busnumber", "busid"))
+                        ), None)
+                        _poi_match_cols = [
+                            _c for _c in (locals().get("_duke_name_col"), locals().get("_duke_bus_col"))
+                            if _c and _c in _poi_map_frame.columns
+                        ]
+                        _queue_coordinate_lookup = {}
+                        for _poi_match_col in _poi_match_cols:
+                            for _, _poi_match_row in _poi_map_frame.iterrows():
+                                _join_key = str(_poi_match_row.get(_poi_match_col, "")).strip().casefold()
+                                _join_lat = pd.to_numeric(pd.Series([_poi_match_row.get("_sunstripe_map_lat")]), errors="coerce").iloc[0]
+                                _join_lon = pd.to_numeric(pd.Series([_poi_match_row.get("_sunstripe_map_lon")]), errors="coerce").iloc[0]
+                                if _join_key and pd.notna(_join_lat) and pd.notna(_join_lon):
+                                    _queue_coordinate_lookup.setdefault(_join_key, (float(_join_lat), float(_join_lon)))
+                        if _queue_poi_col and _queue_coordinate_lookup:
+                            _queue_join_values = _queue_map_frame[_queue_poi_col].astype(str).str.strip().str.casefold()
+                            _queue_joined = _queue_join_values.map(_queue_coordinate_lookup)
+                            _queue_map_frame["_deliverable_lat"] = _queue_joined.map(lambda _v: _v[0] if isinstance(_v, tuple) else np.nan)
+                            _queue_map_frame["_deliverable_lon"] = _queue_joined.map(lambda _v: _v[1] if isinstance(_v, tuple) else np.nan)
+                    if {"_deliverable_lat", "_deliverable_lon"}.issubset(_queue_map_frame.columns):
+                        _queue_map_frame = _queue_map_frame[
+                            _queue_map_frame["_deliverable_lat"].between(-90, 90)
+                            & _queue_map_frame["_deliverable_lon"].between(-180, 180)
+                        ].copy()
+                    else:
+                        _queue_map_frame = pd.DataFrame()
+
+                _map_default_center = [35.45, -80.85] if _duke_code == "DEC" else [35.72, -78.78]
+                _map_locations = []
+                if not _queue_map_frame.empty:
+                    _map_locations.extend([
+                        [float(_lat), float(_lon)]
+                        for _lat, _lon in zip(_queue_map_frame["_deliverable_lat"], _queue_map_frame["_deliverable_lon"])
+                        if pd.notna(_lat) and pd.notna(_lon)
+                    ])
+                if not _poi_map_frame.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_poi_map_frame.columns):
+                    _map_locations.extend([
+                        [float(_lat), float(_lon)]
+                        for _lat, _lon in zip(
+                            pd.to_numeric(_poi_map_frame["_sunstripe_map_lat"], errors="coerce"),
+                            pd.to_numeric(_poi_map_frame["_sunstripe_map_lon"], errors="coerce"),
+                        )
+                        if pd.notna(_lat) and pd.notna(_lon) and -90 <= float(_lat) <= 90 and -180 <= float(_lon) <= 180
+                    ])
+                _project_coords = _deliverable_project_coordinates(
+                    " ".join([
+                        str(_deliverable_project_details.get("Additional assumptions", "")),
+                        str(_deliverable_project_details.get("Project location", "")),
+                    ])
+                )
+                if _project_coords:
+                    _map_locations.append([_project_coords[0], _project_coords[1]])
+                _map_center = [
+                    float(np.mean([_point[0] for _point in _map_locations])),
+                    float(np.mean([_point[1] for _point in _map_locations])),
+                ] if _map_locations else _map_default_center
+
+                _client_map = folium.Map(
+                    location=_map_center,
+                    zoom_start=7 if _map_locations else 6,
+                    tiles="OpenStreetMap",
+                    control_scale=True,
+                    prefer_canvas=True,
+                )
+                from folium.plugins import Fullscreen, MeasureControl
+                from html import escape as _deliverable_html_escape
+                Fullscreen(position="topright", title="Expand map", title_cancel="Exit fullscreen").add_to(_client_map)
+                MeasureControl(position="topleft", primary_length_unit="kilometers").add_to(_client_map)
+
+                _project_layer = folium.FeatureGroup(name="Candidate project", show=True)
+                _queue_project_layer = folium.FeatureGroup(name="Cluster queue projects", show=True)
+                _poi_layer = folium.FeatureGroup(name="POI / substations", show=True)
+                _constraint_layer = folium.FeatureGroup(name="Monitored constraints", show=True)
+                _transmission_layer = folium.FeatureGroup(name="Transmission facilities", show=True)
+
+                if _project_coords:
+                    folium.Marker(
+                        location=[_project_coords[0], _project_coords[1]],
+                        tooltip="Candidate project site",
+                        popup=folium.Popup(_deliverable_html_escape(str(_deliverable_project_details.get("Project / site name", "Candidate project"))), max_width=280),
+                        icon=folium.Icon(color="red", icon="star"),
+                    ).add_to(_project_layer)
+
+                _mapped_queue_count = 0
+                if not _queue_map_frame.empty:
+                    _queue_project_col = next((
+                        _c for _c in _queue_map_frame.columns
+                        if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"projectname", "project", "facilityname", "name"}
+                    ), None)
+                    _queue_id_col = next((
+                        _c for _c in _queue_map_frame.columns
+                        if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("projectid", "queueid", "requestid", "interconnectionid"))
+                    ), None)
+                    _queue_tech_col = next((
+                        _c for _c in _queue_map_frame.columns
+                        if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("technology", "fuel", "resource"))
+                    ), None)
+                    _queue_capacity_col_map = next((
+                        _c for _c in _queue_map_frame.columns
+                        if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("requestedmw", "capacitymw", "projectmw", "interconnectionmw"))
+                    ), None)
+                    _queue_status_col_map = next((
+                        _c for _c in _queue_map_frame.columns
+                        if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("status", "queuestatus", "studyphase"))
+                    ), None)
+                    _queue_poi_col_map = next((
+                        _c for _c in _queue_map_frame.columns
+                        if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("poiname", "pointofinterconnection", "substation", "poi"))
+                    ), None)
+                    for _queue_idx, _queue_row in _queue_map_frame.head(3000).iterrows():
+                        _queue_name = str(_queue_row.get(_queue_project_col, f"Queue project {_queue_idx + 1}")) if _queue_project_col else f"Queue project {_queue_idx + 1}"
+                        _queue_popup = ["<b>" + _deliverable_html_escape(_queue_name) + "</b>"]
+                        for _field in (_queue_id_col, _queue_tech_col, _queue_capacity_col_map, _queue_status_col_map, _queue_poi_col_map):
+                            if _field and _deliverable_has_value(_queue_row.get(_field)):
+                                _queue_popup.append(f"<br><b>{_deliverable_html_escape(str(_field))}:</b> {_deliverable_html_escape(str(_queue_row.get(_field)))}")
+                        folium.CircleMarker(
+                            location=[float(_queue_row["_deliverable_lat"]), float(_queue_row["_deliverable_lon"])],
+                            radius=5, color="#7352A3", fill=True, fill_color="#7352A3", fill_opacity=0.82,
+                            tooltip=_deliverable_html_escape(_queue_name),
+                            popup=folium.Popup("".join(_queue_popup), max_width=380),
+                        ).add_to(_queue_project_layer)
+                        _mapped_queue_count += 1
+
+                _mapped_poi_count = 0
+                if not _poi_map_frame.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_poi_map_frame.columns):
+                    _poi_name_field = locals().get("_duke_name_col")
+                    _poi_type_field = next((
+                        _c for _c in _poi_map_frame.columns
+                        if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("facilitytype", "assettype", "pointtype", "type"))
+                    ), None)
+                    for _poi_idx, _poi_row in _poi_map_frame.head(3000).iterrows():
+                        _lat = pd.to_numeric(pd.Series([_poi_row.get("_sunstripe_map_lat")]), errors="coerce").iloc[0]
+                        _lon = pd.to_numeric(pd.Series([_poi_row.get("_sunstripe_map_lon")]), errors="coerce").iloc[0]
+                        if pd.isna(_lat) or pd.isna(_lon) or not (-90 <= float(_lat) <= 90 and -180 <= float(_lon) <= 180):
+                            continue
+                        _poi_name = str(_poi_row.get(_poi_name_field, f"POI record {_poi_idx + 1}")) if _poi_name_field else f"POI record {_poi_idx + 1}"
+                        _poi_type = str(_poi_row.get(_poi_type_field, "")) if _poi_type_field else ""
+                        _is_substation = "substation" in (_poi_name + " " + _poi_type).lower() or "station" in (_poi_name + " " + _poi_type).lower()
+                        _popup_fields = []
+                        for _field in list(_poi_map_frame.columns):
+                            if str(_field).startswith("_sunstripe_"):
+                                continue
+                            _value = _poi_row.get(_field)
+                            if _deliverable_has_value(_value):
+                                _popup_fields.append(f"<br><b>{_deliverable_html_escape(str(_field))}:</b> {_deliverable_html_escape(str(_value))}")
+                            if len(_popup_fields) >= 6:
+                                break
+                        folium.CircleMarker(
+                            location=[float(_lat), float(_lon)],
+                            radius=6,
+                            color="#236B9B" if not _is_substation else "#D28B24",
+                            fill=True,
+                            fill_color="#236B9B" if not _is_substation else "#D28B24",
+                            fill_opacity=0.88,
+                            tooltip=_deliverable_html_escape(_poi_name),
+                            popup=folium.Popup("<b>" + _deliverable_html_escape(_poi_name) + "</b>" + "".join(_popup_fields), max_width=380),
+                        ).add_to(_poi_layer)
+                        _mapped_poi_count += 1
+
+                _mapped_constraint_count = 0
+                _constraint_map_frames = [
+                    _frame for _frame in [_deliverable_constraints_df] + _deliverable_report_constraint_frames
+                    if isinstance(_frame, pd.DataFrame) and not _frame.empty
+                ]
+                _constraint_frame = pd.concat(_constraint_map_frames, ignore_index=True, sort=False) if _constraint_map_frames else pd.DataFrame()
+                if not _constraint_frame.empty:
+                    _constraint_lat_col = next((
+                        _c for _c in _constraint_frame.columns
+                        if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"latitude", "lat", "facilitylatitude", "poilatitude"}
+                    ), None)
+                    _constraint_lon_col = next((
+                        _c for _c in _constraint_frame.columns
+                        if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"longitude", "lon", "lng", "facilitylongitude", "poilongitude"}
+                    ), None)
+                    _constraint_match_col = next((
+                        _c for _c in _constraint_frame.columns
+                        if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("poiname", "pointofinterconnection", "busnumber", "busid", "substation", "stationname"))
+                    ), None)
+                    _poi_join_columns = [
+                        _c for _c in (locals().get("_duke_name_col"), locals().get("_duke_bus_col"))
+                        if _c and _c in _deliverable_poi_df.columns
+                    ]
+                    _coordinate_lookup = {}
+                    if _poi_join_columns and not _deliverable_poi_df.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_deliverable_poi_df.columns):
+                        for _, _poi_row in _deliverable_poi_df.iterrows():
+                            _lat = pd.to_numeric(pd.Series([_poi_row.get("_sunstripe_map_lat")]), errors="coerce").iloc[0]
+                            _lon = pd.to_numeric(pd.Series([_poi_row.get("_sunstripe_map_lon")]), errors="coerce").iloc[0]
+                            if pd.notna(_lat) and pd.notna(_lon):
+                                for _poi_join_column in _poi_join_columns:
+                                    _key = str(_poi_row.get(_poi_join_column, "")).strip().casefold()
+                                    if _key:
+                                        _coordinate_lookup.setdefault(_key, (float(_lat), float(_lon)))
+                    for _constraint_idx, _constraint_row in _constraint_frame.head(3000).iterrows():
+                        _lat = pd.to_numeric(pd.Series([_constraint_row.get(_constraint_lat_col)]), errors="coerce").iloc[0] if _constraint_lat_col else np.nan
+                        _lon = pd.to_numeric(pd.Series([_constraint_row.get(_constraint_lon_col)]), errors="coerce").iloc[0] if _constraint_lon_col else np.nan
+                        if (pd.isna(_lat) or pd.isna(_lon)) and _constraint_match_col and _coordinate_lookup:
+                            _joined = _coordinate_lookup.get(str(_constraint_row.get(_constraint_match_col, "")).strip().casefold())
+                            if _joined:
+                                _lat, _lon = _joined
+                        if pd.isna(_lat) or pd.isna(_lon) or not (-90 <= float(_lat) <= 90 and -180 <= float(_lon) <= 180):
+                            continue
+                        _facility_col = next((
+                            _c for _c in _constraint_frame.columns
+                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("monitoredfacility", "facilityname", "facility", "line", "transformer", "feeder"))
+                        ), None)
+                        _facility_name = str(_constraint_row.get(_facility_col, f"Constraint {_constraint_idx + 1}")) if _facility_col else f"Constraint {_constraint_idx + 1}"
+                        _constraint_popup = []
+                        for _field in _constraint_frame.columns:
+                            _value = _constraint_row.get(_field)
+                            if _deliverable_has_value(_value):
+                                _constraint_popup.append(f"<br><b>{_deliverable_html_escape(str(_field))}:</b> {_deliverable_html_escape(str(_value))}")
+                            if len(_constraint_popup) >= 7:
+                                break
+                        folium.Marker(
+                            location=[float(_lat), float(_lon)],
+                            tooltip=_deliverable_html_escape(_facility_name),
+                            popup=folium.Popup("<b>" + _deliverable_html_escape(_facility_name) + "</b>" + "".join(_constraint_popup), max_width=400),
+                            icon=folium.Icon(color="red", icon="flash"),
+                        ).add_to(_constraint_layer)
+                        _mapped_constraint_count += 1
+
+                _geometry_source_frames = [
+                    _frame for _frame in [_deliverable_constraints_df, _deliverable_poi_df] + _deliverable_report_constraint_frames
+                    if isinstance(_frame, pd.DataFrame) and not _frame.empty
+                ]
+                # Revisit source geometry frames including page-referenced report tables.
+                # Point-only JSON geometries are intentionally not drawn as transmission lines.
+                _mapped_line_count = 0
+                for _geometry_frame in _geometry_source_frames:
+                    _geometry_col = next((
+                        _c for _c in _geometry_frame.columns
+                        if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("geometry", "geom", "wkt", "geojson", "shape"))
+                    ), None)
+                    if not _geometry_col:
+                        continue
+                    for _, _geom_row in _geometry_frame.head(2000).iterrows():
+                        _geom_value = _geom_row.get(_geometry_col)
+                        _segments = []
+                        try:
+                            _parsed_geom = json.loads(_geom_value) if isinstance(_geom_value, str) else _geom_value
+                            if isinstance(_parsed_geom, dict):
+                                for _segment in iter_line_segments(_parsed_geom):
+                                    _clean_segment = clean_coordinate_segment(_segment)
+                                    if _clean_segment:
+                                        _segments.append(_clean_segment)
+                        except Exception:
+                            pass
+                        if not _segments and isinstance(_geom_value, str):
+                            try:
+                                _segments = parse_wkt_linestring(_geom_value)
+                            except Exception:
+                                _segments = []
+                        for _segment in _segments:
+                            _latlon = [[float(_point[1]), float(_point[0])] for _point in _segment]
+                            if len(_latlon) >= 2:
+                                folium.PolyLine(_latlon, color="#596B82", weight=3, opacity=0.82, tooltip="Source transmission facility geometry").add_to(_transmission_layer)
+                                _mapped_line_count += 1
+
+                for _layer in (_project_layer, _queue_project_layer, _poi_layer, _constraint_layer, _transmission_layer):
+                    _layer.add_to(_client_map)
+                folium.LayerControl(collapsed=False).add_to(_client_map)
+
+                _map_has_features = bool(_project_coords or _mapped_queue_count or _mapped_poi_count or _mapped_constraint_count or _mapped_line_count)
+                if not _map_has_features:
+                    st.warning(
+                        "No verified candidate-project, queue-project, POI, monitored-facility or transmission geometry coordinates "
+                        "were available in the loaded sources. The map is shown for regional context only; "
+                        "no locations or transmission routes have been invented."
+                    )
+                else:
+                    st.info(
+                        f"Mapped project site: {1 if _project_coords else 0}; "
+                        f"queue projects: {_mapped_queue_count:,}; "
+                        f"POI / substation records: {_mapped_poi_count:,}; "
+                        f"monitored constraints: {_mapped_constraint_count:,}; "
+                        f"transmission geometry segments: {_mapped_line_count:,}. "
+                        "Facility rows without coordinates remain available in the Excel workbook."
+                    )
+
+                st_folium(
+                    _client_map,
+                    width=None,
+                    height=560,
+                    key=f"duke_client_deliverables_map_{_duke_code}",
+                    returned_objects=[],
+                )
+                _map_html = _client_map.get_root().render().encode("utf-8")
+                st.download_button(
+                    "Download interactive POI and constraint map (HTML)",
+                    data=_map_html,
+                    file_name=f"Sunstripe_SELECT_{_duke_code}_POI_Constraint_Map.html",
+                    mime="text/html",
+                    use_container_width=True,
+                    key=f"duke_download_client_map_{_duke_code}",
+                )
+
+        st.caption(
+            "Engineering limitation: this module extracts selectable "
+            "PDF text and tables. It does not perform OCR on scanned "
+            "pages or independently run power-flow, short-circuit or "
+            "stability simulations. AI-generated findings must be "
+            "checked against the original utility report and "
+            "engineering model results."
+        )
 
 # ============================================================
 # SIGNAL N — NEIGHBORHOOD & COMMUNITY SENTIMENTS
