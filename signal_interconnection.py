@@ -516,45 +516,117 @@ def report_section(analysis, radius_mi, source):
 # STREAMLIT UI
 # ============================================================
 
+STATUS_BADGE = {"Active": "🟢 Active", "Withdrawn": "⚪ Withdrawn", "Operational": "🔵 Operational",
+                "Suspended": "🟠 Suspended", "Unknown": "◽ Unknown"}
+TECH_COLORS = {"Solar": "#F2A900", "Storage": "#8E44AD", "Solar + Storage": "#E8392D", "Wind": "#2F80ED",
+               "Wind + Storage": "#16A085", "Gas": "#5D6D7E", "Nuclear": "#34495E", "Hydro": "#1ABC9C",
+               "Other": "#95A5A6", "Unknown": "#BDC3C7", "Load": "#7F8C8D"}
+
+
+def _write_i_section(site=None):
+    """Report section I = capacity feasibility (if computed) + queue analysis (if loaded)."""
+    import streamlit as st
+    import signal_site_ui as ui
+    import signal_project as sp
+    f = st.session_state.get("signal_capacity_feasibility")
+    res = st.session_state.get("signal_i_result")
+    site = site or ui.get_active_site()
+    paras, tables = [], []
+    if f:
+        paras += sp.report_lines(f)
+        tables.append(sp.report_table(f))
+    if res and site and res.get("site_geom") == site["geometry"]:
+        q = report_section(res["analysis"], res["radius"], res["source"])
+        paras += q["paragraphs"]
+        tables += q["tables"]
+    if paras:
+        ui.set_extra_section("I", {"title": "I - Interconnection: capacity feasibility & queue", "paragraphs": paras,
+                                   "tables": tables})
+
+
+def _kpi_cards(items):
+    import streamlit as st
+    cells = "".join(
+        f'<div style="background:#FFFFFF;border:1px solid #E7E0DB;border-radius:12px;padding:10px 14px">'
+        f'<div style="font-size:11px;font-weight:700;letter-spacing:.6px;color:#6B6F76;text-transform:uppercase">{lab}</div>'
+        f'<div style="font-size:22px;font-weight:800;color:#171923;margin-top:2px">{val}</div>'
+        f'<div style="font-size:11.5px;color:#6B6F76">{sub}</div></div>' for lab, val, sub in items)
+    st.markdown(f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:8px 0 14px">'
+                f'{cells}</div>', unsafe_allow_html=True)
+
+
+def queue_table(frame):
+    """Display-ready queue table."""
+    now = pd.Timestamp(datetime.now())
+    t = pd.DataFrame({
+        "Status": frame["status"].map(lambda s: STATUS_BADGE.get(s, s)),
+        "Queue ID": frame["queue_id"], "Project": frame["project"], "Developer": frame["developer"],
+        "Technology": frame["technology"], "MW": frame["mw"],
+        "County": frame["county"].str.title(), "Distance (mi)": frame["county_dist"],
+        "POI (as filed)": frame["poi"], "Matches nearby substation": frame["poi_match"].replace("", None),
+        "Queue date": frame["queue_date"], "Proposed COD": frame["cod"],
+        "Years in queue": ((now - frame["queue_date"]).dt.days / 365.25).round(1).where(frame["status"] == "Active"),
+        "Study / IA status": frame["ia_status"], "Utility / TO": frame["utility"],
+    })
+    order = {"Active": 0, "Suspended": 1, "Operational": 2, "Withdrawn": 3, "Unknown": 4}
+    t["_o"] = frame["status"].map(order).fillna(9).values
+    t = t.sort_values(["_o", "Distance (mi)", "MW"], ascending=[True, True, False], na_position="last").drop(columns="_o")
+    t = t.replace({"": None, "nan": None, "Nan": None})
+    return t.dropna(axis=1, how="all")
+
+
 def render_signal_i(site, dd):
     import folium
     import plotly.express as px
+    import plotly.graph_objects as go
     import streamlit as st
     from streamlit_folium import st_folium
 
+    import signal_project as sp
     import signal_site_ui as ui
 
-    st.markdown('<div class="section-title">Interconnection queue around this site</div>', unsafe_allow_html=True)
     if not site:
         return
     if not dd:
-        st.info("Run **site due diligence** in S first; this analysis uses the site's county and nearby substations.")
+        st.info("Run **site due diligence** in S first; this tab uses the site's county and nearby substations.")
         return
+    res_now = st.session_state.get("signal_i_result")
+    i_res = res_now if res_now and res_now.get("site_geom") == site["geometry"] else None
+
+    # ---------- 1. Project capacity feasibility ----------
+    sp.render_capacity_feasibility(site, dd, i_res)
+    _write_i_section(site)
+
+    # ---------- 2. Queue ----------
+    st.markdown('<div class="section-title">2 · Interconnection queue around this site</div>', unsafe_allow_html=True)
     loc = dd.get("location") or {}
     st_code = loc.get("state_code") or ""
     isos = ISO_FOR_STATE.get(st_code, [])
     repo_files = repository_queue_files()
-
-    c1, c2, c3 = st.columns([1.4, 1.2, 1])
     sources = ([f"Live {iso} queue" for iso in isos] + [f"Repository file: {p.name}" for p in repo_files] + ["Upload a queue file"])
+    c1, c2, c3 = st.columns([1.5, 1.2, 0.8])
     with c1:
         source_choice = st.selectbox("Queue source", sources, key="signal_i_source")
     with c2:
-        radius = st.select_slider("Search radius (by county)", [10, 25, 50, 75], value=25, key="signal_i_radius",
+        radius = st.select_slider("Counties within", [10, 25, 50, 75], value=25, key="signal_i_radius",
                                   format_func=lambda v: f"{v} miles")
-    upload = None
     with c3:
-        st.caption(f"Site state: **{loc.get('state') or 'not identified'}**")
-        st.caption(f"Market: {dd.get('market')}")
+        st.write("")
+        run = st.button("Reload queue", key="signal_i_run", use_container_width=True)
     if st_code in NON_RTO_NOTE and not any(s.startswith("Repository") for s in sources):
-        st.info(NON_RTO_NOTE[st_code] + " Place the Queued Up workbook beside app.py (name containing 'queued_up') to load it automatically.")
+        st.info(NON_RTO_NOTE[st_code] + " Place Berkeley Lab's Queued Up workbook beside app.py (name containing "
+                "'queued_up') to load it automatically.")
+    upload = None
     if source_choice == "Upload a queue file":
         upload = st.file_uploader("Queue file (CSV or Excel)", type=["csv", "xlsx", "xls"], key="signal_i_upload",
                                   help="Any queue export with project, county, state, POI, MW and status columns.")
 
-    res_now = st.session_state.get("signal_i_result")
-    auto = source_choice.startswith("Live ") and (not res_now or res_now["site_geom"] != site["geometry"])
-    if st.button("Load queue and analyse this site", type="primary", key="signal_i_run") or auto:
+    changed = bool(i_res) and (i_res.get("radius") != radius or i_res.get("source_choice") != source_choice)
+    sig = (source_choice, radius, json.dumps(site["geometry"])[:500])
+    auto = (source_choice.startswith("Live ") or source_choice.startswith("Repository")) and (not i_res or changed) \
+        and st.session_state.get("signal_i_failed") != sig
+    loaded = False
+    if run or auto or (upload is not None and (not i_res or changed)):
         try:
             with st.spinner("Loading the queue and nearby counties…"):
                 if source_choice.startswith("Live "):
@@ -567,7 +639,7 @@ def render_signal_i(site, dd):
                         except Exception:
                             pass
                     queue = _cached_live(iso)
-                    source = queue.attrs.get("source") or f"{iso} interconnection queue (live via gridstatus, {datetime.now():%Y-%m-%d})"
+                    source = queue.attrs.get("source") or f"{iso} interconnection queue (live, {datetime.now():%Y-%m-%d})"
                 elif source_choice.startswith("Repository file: "):
                     path = next(p for p in repo_files if p.name == source_choice.split(": ", 1)[1])
                     queue = normalize_queue(read_queue_file(path.name, path.read_bytes()), path.name)
@@ -580,96 +652,174 @@ def render_signal_i(site, dd):
                     source = f"{upload.name} (uploaded)"
                 counties = _cached_counties(json.dumps(site["geometry"], sort_keys=True), radius)
                 analysis = analyse_queue(queue, site, dd, counties)
-            st.session_state["signal_i_result"] = {"site_geom": site["geometry"], "analysis": analysis,
-                                                   "counties": counties, "radius": radius, "source": source}
-            ui.set_extra_section("I", report_section(analysis, radius, source))
+            st.session_state["signal_i_result"] = {"site_geom": site["geometry"], "analysis": analysis, "counties": counties,
+                                                   "radius": radius, "source": source, "source_choice": source_choice,
+                                                   "loaded": datetime.now().strftime("%Y-%m-%d %H:%M")}
+            _write_i_section(site)
+            st.session_state.pop("signal_i_failed", None)
+            loaded = True
         except Exception as exc:
+            st.session_state["signal_i_failed"] = sig
             st.error(f"Could not load the queue: {exc}")
             if source_choice.startswith("Live "):
-                st.caption("Live queues come from ISO websites through gridstatus and occasionally fail or change format. "
+                st.caption("Live queues come from ISO websites and occasionally fail or change format. "
                            "Retry later, or use a repository or uploaded file.")
-
-    res = st.session_state.get("signal_i_result")
-    if not res or res["site_geom"] != site["geometry"]:
+    if loaded:
+        st.rerun()  # refresh the feasibility score above with the queue
+    if not i_res:
         return
-    a, counties, radius = res["analysis"], res["counties"], res["radius"]
+    a, counties = i_res["analysis"], i_res["counties"]
     m = a["metrics"]
-    k = st.columns(6)
-    k[0].metric("Active requests nearby", f"{m['active_n']:,}")
-    k[1].metric("Active MW nearby", f"{m['active_mw']:,.0f}")
-    k[2].metric("…with storage", f"{m['active_storage_mw']:,.0f} MW")
-    k[3].metric("Withdrawal rate nearby", f"{m['withdrawal_rate_area']}%" if m["withdrawal_rate_area"] is not None else "n/a",
-                help="Withdrawn ÷ (withdrawn + operational) among nearby requests.")
-    k[4].metric("Median queue age", f"{m['median_age_yr']} yr" if m["median_age_yr"] is not None else "n/a")
-    k[5].metric("Nearby substations used as POI", f"{len(a['by_poi'])}")
-    for line in findings(a, radius, res["source"]):
-        st.markdown(f"- {line}")
+    nearby = a["nearby"]
+    st.caption(f"Source: {i_res['source']} · loaded {i_res.get('loaded', '')} · {a['queue_rows']:,} requests screened · "
+               f"counties within {i_res['radius']} mi plus any request whose POI names a substation near the site")
 
-    # Map: counties shaded by active MW, POI substations sized by active MW, the site and HV lines.
-    st.markdown("#### Queue map")
-    fmap = folium.Map(location=list(site["centroid"]), zoom_start=9, tiles="CartoDB positron", control_scale=True)
-    max_mw = max([r["active_mw"] for r in a["by_county"]] + [1])
-    stats = {r["county"]: r for r in a["by_county"]}
-    cgroup = folium.FeatureGroup(name="Counties: active queue MW")
-    for c in counties:
-        r = stats.get(c["county"], {})
-        share = (r.get("active_mw", 0) or 0) / max_mw
-        color = "#FDECEA" if share == 0 else "#F7B3AB" if share < 0.33 else "#EE6F61" if share < 0.66 else "#C1121F"
-        folium.Polygon([(y, x) for ring in c["rings"][:1] for x, y in ring], color="#8a7f78", weight=1, fill=True,
-                       fill_color=color, fill_opacity=0.45,
-                       tooltip=f"{c['county']}, {c['state']} · {r.get('active_n', 0)} active · {r.get('active_mw', 0):,.0f} MW").add_to(cgroup)
-    cgroup.add_to(fmap)
-    lines = folium.FeatureGroup(name="Transmission 69 kV+ (from S)")
-    for t in (dd.get("transmission") or {}).get("items", []):
-        if (t["voltage_kv"] or 0) >= 69:
-            for p in t["paths"]:
-                folium.PolyLine([(y, x) for x, y in p], color=ui._kv_color(t["voltage_kv"]), weight=2.5,
-                                tooltip=f"{t['voltage_kv']:.0f} kV · {t['owner']}").add_to(lines)
-    lines.add_to(fmap)
-    pg = folium.FeatureGroup(name="Substations used as POI in the queue")
-    for r in a["by_poi"]:
-        folium.CircleMarker((r["lat"], r["lon"]), radius=6 + min(r["active_mw"], 2000) / 120, color="#050714", weight=1.5,
-                            fill=True, fill_color="#E8392D", fill_opacity=0.8,
-                            tooltip=f"{r['substation']} · {r['active_n']} active · {r['active_mw']:,.0f} MW · {r['distance_mi']} mi").add_to(pg)
-    pg.add_to(fmap)
-    ui._site_layer(site).add_to(fmap)
-    folium.LayerControl(collapsed=False).add_to(fmap)
-    st_folium(fmap, width=None, height=520, key="signal_i_map", returned_objects=[])
-    st.caption("Counties are matched by name, and POIs by substation name; projects with no county or a differently "
-               "spelled POI will not appear. Queue MW is competition for capacity, not available capacity.")
+    stor = m["active_storage_mw"]
+    _kpi_cards([
+        ("Active requests", f"{m['active_n']:,}", "in nearby counties / POIs"),
+        ("Active capacity", f"{m['active_mw']:,.0f} MW", f"{stor:,.0f} MW include storage"),
+        ("Already operating", f"{m['operational_mw']:,.0f} MW", "from this queue, nearby"),
+        ("Withdrawal rate", f"{m['withdrawal_rate_area']}%" if m["withdrawal_rate_area"] is not None else "n/a",
+         f"state-wide {m['withdrawal_rate_state']}%" if m["withdrawal_rate_state"] is not None else "of resolved requests"),
+        ("Median time in queue", f"{m['median_age_yr']} yrs" if m["median_age_yr"] is not None else "n/a", "active requests"),
+        ("Nearby POIs in queue", f"{len(a['by_poi'])}", f"{m['poi_matched_n']} requests matched by name"),
+    ])
 
-    ch1, ch2 = st.columns(2)
-    with ch1:
-        if not a["tech"].empty:
-            fig = px.bar(a["tech"], x="technology", y="mw", text="projects", title="Active MW nearby by technology",
-                         labels={"technology": "", "mw": "MW"}, color_discrete_sequence=["#E8392D"])
-            fig.update_traces(texttemplate="%{text} projects", textposition="outside", cliponaxis=False)
-            fig.update_layout(height=340, margin=dict(t=50, b=10, l=10, r=10), paper_bgcolor="#FBF9F7", plot_bgcolor="#FBF9F7")
-            st.plotly_chart(fig, use_container_width=True)
-    with ch2:
-        cod = a["active"].dropna(subset=["cod"])
-        if not cod.empty:
-            cod = cod.assign(year=cod["cod"].dt.year).groupby(["year", "technology"])["mw"].sum().reset_index()
-            fig = px.bar(cod, x="year", y="mw", color="technology", title="Active nearby MW by proposed COD year",
-                         labels={"year": "", "mw": "MW"})
-            fig.update_layout(height=340, margin=dict(t=50, b=10, l=10, r=10), paper_bgcolor="#FBF9F7", plot_bgcolor="#FBF9F7")
-            st.plotly_chart(fig, use_container_width=True)
-
-    t1, t2, t3 = st.tabs(["Nearby substations as POI", "By county", "Nearby requests"])
+    t1, t2, t3, t4, t5 = st.tabs(["📋 Queue", "🗺️ Map", "📊 Trends", "🔌 POI competition", "🧭 By county"])
     with t1:
-        st.dataframe(pd.DataFrame(a["by_poi"]).drop(columns=["lat", "lon"], errors="ignore"), hide_index=True, use_container_width=True)
+        f1, f2, f3, f4 = st.columns([1.2, 1.4, 1.2, 1.2])
+        with f1:
+            stats = st.multiselect("Status", list(STATUS_BADGE), default=["Active"], key="signal_i_f_status")
+        with f2:
+            techs = st.multiselect("Technology", sorted(nearby["technology"].unique()), key="signal_i_f_tech",
+                                   placeholder="All technologies")
+        with f3:
+            ctys = st.multiselect("County", sorted(c for c in nearby["county_match"].unique() if c), key="signal_i_f_county",
+                                  placeholder="All nearby counties")
+        with f4:
+            q = st.text_input("Search", key="signal_i_f_q", placeholder="Project, developer, POI, queue ID")
+        g1, g2 = st.columns([2, 1])
+        with g1:
+            only_poi = st.toggle("Only requests at substations near the site", key="signal_i_f_poi")
+        with g2:
+            mw_min = st.number_input("Minimum MW", min_value=0.0, value=0.0, step=10.0, key="signal_i_f_mw")
+        v = nearby
+        if stats:
+            v = v[v["status"].isin(stats)]
+        if techs:
+            v = v[v["technology"].isin(techs)]
+        if ctys:
+            v = v[v["county_match"].isin(ctys)]
+        if only_poi:
+            v = v[v["poi_match"] != ""]
+        if mw_min:
+            v = v[v["mw"].fillna(0) >= mw_min]
+        if q.strip():
+            text = (v["project"] + " " + v["developer"] + " " + v["poi"] + " " + v["queue_id"]).str.lower()
+            v = v[text.str.contains(re.escape(q.strip().lower()), na=False)]
+        tbl = queue_table(v)
+        st.markdown(f"**{len(tbl):,} requests · {v['mw'].sum():,.0f} MW**")
+        cc = st.column_config
+        st.dataframe(tbl, hide_index=True, use_container_width=True, height=min(640, 42 + 35 * max(len(tbl), 3)),
+                     column_config={
+                         "Status": cc.TextColumn(width="small"),
+                         "Project": cc.TextColumn(width="medium"),
+                         "MW": cc.ProgressColumn("MW", format="%.0f", min_value=0,
+                                                 max_value=float(max(nearby["mw"].max() or 1, 1))),
+                         "Distance (mi)": cc.NumberColumn(format="%.0f", help="Distance from the site to the request's county"),
+                         "Queue date": cc.DateColumn(format="MMM YYYY"),
+                         "Proposed COD": cc.DateColumn(format="MMM YYYY"),
+                         "Years in queue": cc.NumberColumn(format="%.1f"),
+                         "POI (as filed)": cc.TextColumn(width="medium"),
+                     })
+        st.download_button("Download this view (CSV)", tbl.to_csv(index=False).encode("utf-8"),
+                           file_name="signal_I_queue_view.csv", mime="text/csv", key="signal_i_dl")
+        st.caption("Queued MW is competition for grid capacity, not available capacity; many requests withdraw.")
     with t2:
-        st.dataframe(pd.DataFrame(a["by_county"]), hide_index=True, use_container_width=True)
+        fmap = folium.Map(location=list(site["centroid"]), zoom_start=9, tiles="CartoDB positron", control_scale=True)
+        max_mw = max([r["active_mw"] for r in a["by_county"]] + [1])
+        cstats = {r["county"]: r for r in a["by_county"]}
+        cg = folium.FeatureGroup(name="Counties: active queue MW")
+        for c in counties:
+            r = cstats.get(c["county"], {})
+            share = (r.get("active_mw", 0) or 0) / max_mw
+            color = "#FDECEA" if share == 0 else "#F7B3AB" if share < 0.33 else "#EE6F61" if share < 0.66 else "#C1121F"
+            folium.Polygon([(y, x) for ring in c["rings"][:1] for x, y in ring], color="#8a7f78", weight=1, fill=True,
+                           fill_color=color, fill_opacity=0.45,
+                           tooltip=f"{c['county']}, {c['state']} · {r.get('active_n', 0)} active · {r.get('active_mw', 0):,.0f} MW").add_to(cg)
+        cg.add_to(fmap)
+        lg = folium.FeatureGroup(name="Transmission 69 kV+")
+        for t in (dd.get("transmission") or {}).get("items", []):
+            if (t["voltage_kv"] or 0) >= 69:
+                for pth in t["paths"]:
+                    folium.PolyLine([(y, x) for x, y in pth], color=ui._kv_color(t["voltage_kv"]), weight=2.5,
+                                    tooltip=f"{t['voltage_kv']:.0f} kV · {t['owner']}").add_to(lg)
+        lg.add_to(fmap)
+        pg = folium.FeatureGroup(name="Substations named as a POI in the queue")
+        for r in a["by_poi"]:
+            folium.CircleMarker((r["lat"], r["lon"]), radius=6 + min(r["active_mw"], 2000) / 120, color="#050714", weight=1.5,
+                                fill=True, fill_color="#E8392D", fill_opacity=0.8,
+                                tooltip=f"{r['substation']} · {r['active_n']} active · {r['active_mw']:,.0f} MW · {r['distance_mi']} mi").add_to(pg)
+        pg.add_to(fmap)
+        ui._site_layer(site).add_to(fmap)
+        folium.LayerControl(collapsed=False).add_to(fmap)
+        st_folium(fmap, width=None, height=540, key="signal_i_map", returned_objects=[])
+        st.caption("Counties shaded by active queue MW; red circles are nearby substations named as a POI, sized by MW. "
+                   "ISOs do not publish project coordinates.")
     with t3:
-        statuses = st.multiselect("Status", ["Active", "Withdrawn", "Operational", "Suspended", "Unknown"],
-                                  default=["Active"], key="signal_i_status")
-        view = a["nearby"][a["nearby"]["status"].isin(statuses)]
-        cols = ["queue_id", "project", "developer", "technology", "mw", "status", "status_raw", "county", "poi",
-                "poi_match", "utility", "queue_date", "cod", "ia_status"]
-        st.dataframe(view[cols].sort_values("mw", ascending=False), hide_index=True, use_container_width=True, height=380)
-        st.download_button("Download nearby requests (CSV)", view[cols].to_csv(index=False).encode("utf-8"),
-                           file_name="signal_I_nearby_queue.csv", mime="text/csv", key="signal_i_dl")
-    st.success("Added to the site package: rebuild the report in S to include this interconnection section.")
+        act = a["active"]
+        ch1, ch2 = st.columns(2)
+        with ch1:
+            if not a["tech"].empty:
+                fig = go.Figure(go.Pie(labels=a["tech"]["technology"], values=a["tech"]["mw"], hole=0.55,
+                                       marker=dict(colors=[TECH_COLORS.get(t, "#999") for t in a["tech"]["technology"]]),
+                                       textinfo="label+percent", hovertemplate="%{label}: %{value:,.0f} MW<extra></extra>"))
+                fig.update_layout(title="Active capacity by technology", height=360, showlegend=False,
+                                  margin=dict(t=50, b=10, l=10, r=10), paper_bgcolor="#FFFFFF")
+                st.plotly_chart(fig, use_container_width=True)
+        with ch2:
+            cod = act.dropna(subset=["cod"])
+            if not cod.empty:
+                cod = cod.assign(year=cod["cod"].dt.year.astype(int)).groupby(["year", "technology"])["mw"].sum().reset_index()
+                fig = px.bar(cod, x="year", y="mw", color="technology", color_discrete_map=TECH_COLORS,
+                             title="Active capacity by proposed COD year", labels={"year": "", "mw": "MW", "technology": ""})
+                fig.update_layout(height=360, margin=dict(t=50, b=10, l=10, r=10), paper_bgcolor="#FFFFFF",
+                                  plot_bgcolor="#FBF9F7", legend=dict(orientation="h", y=-0.15))
+                st.plotly_chart(fig, use_container_width=True)
+        qd = nearby.dropna(subset=["queue_date"])
+        if not qd.empty:
+            qd = qd.assign(year=qd["queue_date"].dt.year.astype(int)).groupby(["year", "status"])["mw"].sum().reset_index()
+            fig = px.bar(qd, x="year", y="mw", color="status", title="Requests entering the queue each year, by today's status",
+                         color_discrete_map={"Active": "#1A7F4B", "Withdrawn": "#B9B2AC", "Operational": "#2F80ED",
+                                             "Suspended": "#E0A100", "Unknown": "#DDD"},
+                         labels={"year": "Queue entry year", "mw": "MW", "status": ""})
+            fig.update_layout(height=340, margin=dict(t=50, b=10, l=10, r=10), paper_bgcolor="#FFFFFF", plot_bgcolor="#FBF9F7")
+            st.plotly_chart(fig, use_container_width=True)
+    with t4:
+        if a["by_poi"]:
+            pdf = pd.DataFrame(a["by_poi"])
+            pdf = pd.DataFrame({"Substation": pdf["substation"], "Distance (mi)": pdf["distance_mi"], "kV": pdf["max_kv"],
+                                "Active requests": pdf["active_n"], "Active MW": pdf["active_mw"],
+                                "Withdrawn": pdf["withdrawn_n"], "Operational": pdf["operational_n"]})
+            st.dataframe(pdf, hide_index=True, use_container_width=True, column_config={
+                "Active MW": st.column_config.ProgressColumn(format="%.0f MW", min_value=0,
+                                                             max_value=float(max(pdf["Active MW"].max(), 1))),
+                "kV": st.column_config.NumberColumn(format="%.0f"),
+                "Distance (mi)": st.column_config.NumberColumn(format="%.1f")})
+            st.caption("Substations near the site whose name appears in a request's POI. More active MW at a POI means more "
+                       "projects sharing the same upgrades and study results.")
+        else:
+            st.info("No queue POI names matched substations near the site (names often differ between datasets).")
+    with t5:
+        cdf = pd.DataFrame(a["by_county"])
+        if not cdf.empty:
+            cdf = pd.DataFrame({"County": cdf["county"], "State": cdf["state"], "Distance (mi)": cdf["distance_mi"],
+                                "Active": cdf["active_n"], "Active MW": cdf["active_mw"], "Withdrawn": cdf["withdrawn_n"],
+                                "Operational": cdf["operational_n"], "Operational MW": cdf["operational_mw"]})
+            st.dataframe(cdf, hide_index=True, use_container_width=True, column_config={
+                "Active MW": st.column_config.ProgressColumn(format="%.0f MW", min_value=0,
+                                                             max_value=float(max(cdf["Active MW"].max(), 1)))})
+    st.caption("Capacity feasibility and the queue are added to the site report (rebuild the exports in **S**).")
 
 
 def _cached_live(iso):
