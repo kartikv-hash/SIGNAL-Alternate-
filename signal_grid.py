@@ -22,6 +22,7 @@ Keep this file beside app.py.
 
 import io
 import html
+import json
 import math
 import os
 import re
@@ -53,6 +54,8 @@ GREEN = "#1A7F4B"
 BLUE = "#2F5DA8"
 GOLD = "#B8860B"
 
+MAX_MATCH_SUBS = 800
+RANK_RADII = [5, 10, 20, 25, 50, 75, 100, 150, 200]
 MARKETS = ["ERCOT", "PJM", "MISO", "SPP", "CAISO", "NYISO", "ISO-NE"]
 GRIDSTATUS_CLASS = {"ERCOT": "Ercot", "CAISO": "CAISO", "MISO": "MISO", "PJM": "PJM",
                     "SPP": "SPP", "NYISO": "NYISO", "ISO-NE": "ISONE"}
@@ -286,14 +289,25 @@ out center tags;"""
 def merge_substations(hifld, osm):
     """One list: HIFLD records, enriched with OSM names/operators within 0.4 mi; unmatched named OSM records added."""
     merged = [dict(s) for s in hifld]
+    cell = lambda la, lo: (int(la * 40), int(lo * 40))  # ~1.7-mile cells
+    grid = {}
+    for s in merged:
+        grid.setdefault(cell(s["lat"], s["lon"]), []).append(s)
     for o in osm:
+        cx, cy = cell(o["lat"], o["lon"])
         near = None
-        for s in merged:
-            if _hav_mi(s["lat"], s["lon"], o["lat"], o["lon"]) <= 0.4:
-                near = s
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for s in grid.get((cx + dx, cy + dy), []):
+                    if _hav_mi(s["lat"], s["lon"], o["lat"], o["lon"]) <= 0.4:
+                        near = s
+                        break
+                if near:
+                    break
+            if near:
                 break
         if near:
-            if o["name"] and (not near["name"] or near["name"].upper().startswith(("UNKNOWN", "UNNAMED", "TAP"))):
+            if o["name"] and (not near["name"] or str(near["name"]).upper().startswith(("UNKNOWN", "UNNAMED", "TAP"))):
                 near["name"] = o["name"]
             if o["name"] and o["name"].upper() != str(near["name"]).upper():
                 near["alt_name"] = o["name"]
@@ -304,6 +318,49 @@ def merge_substations(hifld, osm):
             merged.append(dict(o))
     merged.sort(key=lambda s: s["distance_mi"])
     return merged
+
+
+def hifld_substations_radius(lat, lon, radius_mi, include_unknown=False, max_total=6000):
+    """HIFLD substations within radius_mi of a point (paged; 60 kV+ unless include_unknown)."""
+    url = sg.LAYERS["substations"]["url"].rstrip("/") + "/query"
+    dlat = radius_mi / 69.0
+    dlon = radius_mi / (69.0 * max(math.cos(math.radians(lat)), 0.1))
+    where = "TYPE = 'SUBSTATION' AND (MAX_VOLT >= 60" + (" OR MAX_VOLT < 0 OR MAX_VOLT IS NULL)" if include_unknown else ")")
+    base = {"where": where, "geometryType": "esriGeometryEnvelope", "inSR": 4326, "outSR": 4326,
+            "geometry": json.dumps({"xmin": lon - dlon, "ymin": lat - dlat, "xmax": lon + dlon, "ymax": lat + dlat,
+                                    "spatialReference": {"wkid": 4326}}),
+            "spatialRel": "esriSpatialRelIntersects", "returnGeometry": "true",
+            "outFields": "NAME,CITY,COUNTY,STATUS,LINES,MAX_VOLT,MIN_VOLT", "f": "json"}
+    out, offset = [], 0
+    while offset < max_total:
+        r = requests.post(url, data={**base, "resultOffset": offset, "resultRecordCount": 2000}, headers=sg.HEADERS, timeout=60)
+        r.raise_for_status()
+        body = r.json()
+        if "error" in body:
+            if offset == 0:  # paging not supported: one plain request
+                r = requests.post(url, data=base, headers=sg.HEADERS, timeout=60)
+                body = r.json()
+                if "error" in body:
+                    raise RuntimeError(str(body["error"].get("message"))[:160])
+            else:
+                break
+        feats = body.get("features") or []
+        for f in feats:
+            a, g = f.get("attributes") or {}, f.get("geometry") or {}
+            if g.get("x") is None:
+                continue
+            d = _hav_mi(lat, lon, g["y"], g["x"])
+            if d <= radius_mi:
+                out.append({"name": sg._attr(a, "NAME", default="Unnamed substation"), "lat": g["y"], "lon": g["x"],
+                            "max_kv": sg._num(sg._attr(a, "MAX_VOLT")), "min_kv": sg._num(sg._attr(a, "MIN_VOLT")),
+                            "lines": sg._attr(a, "LINES", default=""), "status": sg._attr(a, "STATUS", default=""),
+                            "county": sg._attr(a, "COUNTY", default=""), "operator": "", "distance_mi": round(d, 2),
+                            "source": "HIFLD"})
+        if not body.get("exceededTransferLimit") and len(feats) < 2000:
+            break
+        offset += len(feats) or 2000
+    out.sort(key=lambda x: x["distance_mi"])
+    return out
 
 
 def poi_candidates(subs, lines, limit=10):
@@ -361,6 +418,28 @@ def load_settlement_points(path):
         if c not in df.columns:
             df[c] = ""
     return df
+
+
+def _token_index(recs, key="tokens"):
+    """token -> records, plus 5-letter prefix -> records, so matching scales to thousands of substations."""
+    idx = {}
+    for r in recs:
+        for t in r[key]:
+            idx.setdefault(t, []).append(r)
+            if len(t) >= 5:
+                idx.setdefault("~" + t[:5], []).append(r)
+    return idx
+
+
+def _candidates(idx, toks):
+    seen, out = set(), []
+    for t in toks:
+        for k in (t, "~" + t[:5] if len(t) >= 5 else None):
+            for r in idx.get(k, []) if k else []:
+                if id(r) not in seen:
+                    seen.add(id(r))
+                    out.append(r)
+    return out
 
 
 def ercot_index(sp):
@@ -633,12 +712,13 @@ def resolve_ercot_nodes(subs, sp_df=None, sp_names=None, lat=None, lon=None):
     zone = None
     if sp_df is not None and not sp_df.empty:
         idx = ercot_index(sp_df)
-        for s in subs[:40]:
+        tix = _token_index(idx)
+        for s in subs[:MAX_MATCH_SUBS]:
             for name in [s["name"], s.get("alt_name")]:
                 toks = _tokens(name)
                 if not toks:
                     continue
-                best = max(((_match_score(toks, r["tokens"], s.get("max_kv"), r["kvs"]), r) for r in idx),
+                best = max(((_match_score(toks, r["tokens"], s.get("max_kv"), r["kvs"]), r) for r in _candidates(tix, toks)),
                            key=lambda x: x[0], default=(0, None))
                 if best[0] >= 15:
                     rec = best[1]
@@ -656,12 +736,13 @@ def resolve_ercot_nodes(subs, sp_df=None, sp_names=None, lat=None, lon=None):
                                       "zone": rec["zone"], "hub": rec["hub"], "confidence": _confidence(best[0])})
                     break
     elif sp_names:
-        tok_map = {n: _loc_tokens(n) for n in sp_names if not n.startswith(("HB_", "LZ_", "DC_"))}
-        for s in subs[:40]:
+        recs = [{"name": n, "tokens": _loc_tokens(n)} for n in sp_names if not n.startswith(("HB_", "LZ_", "DC_"))]
+        tix = _token_index(recs)
+        for s in subs[:MAX_MATCH_SUBS]:
             toks = _tokens(s["name"]) + _tokens(s.get("alt_name"))
             if not toks:
                 continue
-            scored = sorted(((_match_score(toks, t), n) for n, t in tok_map.items()), reverse=True)[:3]
+            scored = sorted(((_match_score(toks, r["tokens"]), r["name"]) for r in _candidates(tix, toks)), reverse=True)[:3]
             for sc, n in scored:
                 if sc >= 20:
                     nodes.append({"node": n, "type": "Resource node (name match)", "substation": "",
@@ -683,15 +764,14 @@ def resolve_ercot_nodes(subs, sp_df=None, sp_names=None, lat=None, lon=None):
 
 def resolve_gs_nodes(subs, locations, market, hub):
     """Match nearby substation names to a market's pricing-node names."""
-    tok_map = {}
-    for loc in locations:
-        tok_map[loc] = _loc_tokens(loc)
+    recs = [{"name": loc, "tokens": _loc_tokens(loc)} for loc in locations]
+    tix = _token_index(recs)
     nodes = []
-    for s in subs[:40]:
+    for s in subs[:MAX_MATCH_SUBS]:
         toks = _tokens(s["name"]) + _tokens(s.get("alt_name"))
         if not toks:
             continue
-        scored = sorted(((_match_score(toks, t), n) for n, t in tok_map.items()), reverse=True)[:3]
+        scored = sorted(((_match_score(toks, r["tokens"]), r["name"]) for r in _candidates(tix, toks)), reverse=True)[:3]
         for sc, n in scored:
             if sc >= 20:
                 nodes.append({"node": n, "type": "Pricing node (name match)", "substation": "",
@@ -736,31 +816,51 @@ def best_windows(p, hours):
     return best
 
 
+def _daily_best(values, hours):
+    """Vectorised best charge-then-discharge windows for every row of a (days x 24) array."""
+    v = np.array(values, dtype=float)
+    if v.ndim == 1:
+        v = v[None, :]
+    rowmean = np.nanmean(v, axis=1, keepdims=True)
+    v = np.where(np.isnan(v), rowmean, v)
+    cs = np.concatenate([np.zeros((len(v), 1)), np.cumsum(v, axis=1)], axis=1)
+    r = (cs[:, hours:] - cs[:, :-hours]) / hours          # r[:, k] = mean of hours k..k+h-1
+    n = r.shape[1]
+    best = np.full(len(v), -np.inf)
+    bc = np.zeros(len(v), dtype=int)
+    bd = np.zeros(len(v), dtype=int)
+    run_min = np.full(len(v), np.inf)
+    run_arg = np.zeros(len(v), dtype=int)
+    for d in range(hours, n):
+        c = d - hours
+        upd = r[:, c] < run_min
+        run_min = np.where(upd, r[:, c], run_min)
+        run_arg = np.where(upd, c, run_arg)
+        spread = r[:, d] - run_min
+        better = spread > best
+        best = np.where(better, spread, best)
+        bc = np.where(better, run_arg, bc)
+        bd = np.where(better, d, bd)
+    ch = r[np.arange(len(v)), bc]
+    dis = r[np.arange(len(v)), bd]
+    return best, bc + 1, bd + 1, ch, dis
+
+
 def bess_strategy(series, hours, rte=0.85, capture=0.75):
     """Daily arbitrage for a 1 MW battery of `hours` duration (one cycle per day)."""
     mat = hourly_matrix(series)
     mat = mat[mat.notna().sum(axis=1) >= 20]
-    if mat.empty:
+    if mat.empty or 2 * hours > 24:
         return None
-    daily = []
-    for day, row in mat.iterrows():
-        b = best_windows(row.values, hours)
-        if b is None:
-            continue
-        spread, cs, ds, ch, dis = b
-        rev = hours * dis - hours * ch / rte
-        daily.append({"date": day, "charge_start": cs, "discharge_start": ds, "charge": ch, "discharge": dis,
-                      "spread": spread, "revenue": rev})
-    if not daily:
-        return None
-    dly = pd.DataFrame(daily)
-    profile = mat.mean(axis=0)
-    pb = best_windows(profile.values, hours)
+    spread, cs_, ds_, ch, dis = _daily_best(mat.values, hours)
+    dly = pd.DataFrame({"date": mat.index, "charge_start": cs_, "discharge_start": ds_, "charge": ch, "discharge": dis,
+                        "spread": spread, "revenue": hours * dis - hours * ch / rte})
+    pb = _daily_best(mat.mean(axis=0).values, hours)
     avg_rev = float(dly["revenue"].clip(lower=0).mean())
     return {
         "hours": hours,
-        "typical_charge": (int(pb[1]), int(pb[1] + hours - 1)) if pb else None,
-        "typical_discharge": (int(pb[2]), int(pb[2] + hours - 1)) if pb else None,
+        "typical_charge": (int(pb[1][0]), int(pb[1][0] + hours - 1)),
+        "typical_discharge": (int(pb[2][0]), int(pb[2][0] + hours - 1)),
         "avg_charge_price": round(float(dly["charge"].mean()), 2),
         "avg_discharge_price": round(float(dly["discharge"].mean()), 2),
         "avg_spread": round(float(dly["spread"].mean()), 2),
@@ -995,8 +1095,8 @@ def node_metrics(series, shape, hours, rte, capture, hub_series=None):
     return out
 
 
-def node_candidates(subs, nodes, market, zone, hub, max_mi, i_result=None, gen_near=None):
-    """One row per (nearby substation, pricing node). Substations without a matched node are priced at the zone / hub."""
+def node_candidates(subs, nodes, market, zone, hub, max_mi, i_result=None, gen_near=None, limit=400):
+    """One row per (substation within max_mi, pricing node). Substations without a matched node are priced at the zone / hub."""
     import signal_project as sp
     by_sub = {}
     for n in nodes:
@@ -1008,10 +1108,15 @@ def node_candidates(subs, nodes, market, zone, hub, max_mi, i_result=None, gen_n
         kv = s.get("max_kv")
         if s["distance_mi"] > max_mi or (kv and kv < 60) or not s.get("name"):
             continue
+        matched = by_sub.get(s["name"], [])
+        if not kv and not matched and str(s["name"]).upper().startswith(("UNKNOWN", "UNNAMED")):
+            continue  # no voltage, no name and no node: nothing to rank on
         q, qs, qn = sp.queued_at(s["name"], i_result)
         gen = gen_near(s) if gen_near else 0.0
-        h = sp.estimate_headroom(kv, s.get("lines"), "Substation", gen, q, qs)
-        matched = by_sub.get(s["name"], [])
+        if kv:
+            h = sp.estimate_headroom(kv, s.get("lines"), "Substation", gen, q, qs)
+        else:
+            h = {"gross_injection": None, "injection": None, "gross_withdrawal": None, "withdrawal": None}
         targets = [(n["node"], n["type"], n["type"].startswith("Load zone"), n["confidence"]) for n in matched if n["node"]]
         if not targets and proxy:
             targets = [(proxy, "Zone / hub price (no node matched)", True, "Proxy")]
@@ -1019,12 +1124,12 @@ def node_candidates(subs, nodes, market, zone, hub, max_mi, i_result=None, gen_n
             rows.append({"substation": s["name"], "node": node, "node_type": typ, "proxy": is_proxy, "match": conf,
                          "distance_mi": s["distance_mi"], "kv": kv, "lines": s.get("lines"), "lat": s["lat"], "lon": s["lon"],
                          "existing_gen_mw": round(gen), "queued_mw": round(q), "queued_n": qn, **h})
-    rows.sort(key=lambda r: r["distance_mi"])
-    return rows[:60]
+    rows.sort(key=lambda r: (r["proxy"], r["distance_mi"]))  # real nodes first, then nearest
+    return sorted(rows[:limit], key=lambda r: r["distance_mi"])
 
 
 def rank_nodes(rows, metrics, project, prm):
-    """Add profitability, fit and a 0-100 node score for the project to each candidate row."""
+    """Add profitability, capacity fit and a 0-100 node score for the project to each candidate row."""
     import signal_project as sp
     tech = project["tech"]
     need = project["mw"]
@@ -1041,10 +1146,15 @@ def rank_nodes(rows, metrics, project, prm):
         r["bess_total_kw_yr"] = bess_total
         r["solar_ok"] = bool(pd.notna(r["solar_capture"]) and r["solar_capture"] >= prm["solar_be"])
         r["bess_ok"] = bool(pd.notna(bess_total) and bess_total >= prm["bess_be"])
-        inj_ratio = r["injection"] / need if need else 0
-        wdr_ratio = (r["withdrawal"] / need_w) if need_w else 9
-        ratio = min(inj_ratio, wdr_ratio)
-        r["fits"] = ratio >= 1.0
+        if r["injection"] is None:
+            ratio, r["fits"] = None, None
+            cap = 10  # voltage not recorded: neutral
+        else:
+            inj_ratio = r["injection"] / need if need else 0
+            wdr_ratio = (r["withdrawal"] / need_w) if need_w else 9
+            ratio = min(inj_ratio, wdr_ratio)
+            r["fits"] = ratio >= 1.0
+            cap = 25 if ratio >= 1.5 else 18 if ratio >= 1 else 8 if ratio >= 0.5 else 0
         margins = []
         if tech in ("Solar", "Solar + BESS", "Wind") and pd.notna(r["solar_capture"]):
             margins.append((r["solar_capture"] - prm["solar_be"]) / prm["solar_be"])
@@ -1054,14 +1164,17 @@ def rank_nodes(rows, metrics, project, prm):
         r["profitable"] = {"Solar": r["solar_ok"], "Wind": r["solar_ok"], "BESS": r["bess_ok"],
                            "Solar + BESS": r["solar_ok"] and r["bess_ok"]}[tech]
         prof = 40 * min(max((margin + 0.5) / 1.0, 0), 1)
-        cap = 25 if ratio >= 1.5 else 18 if ratio >= 1 else 8 if ratio >= 0.5 else 0
         dist = 20 * max(0.0, 1 - r["distance_mi"] / max(prm["max_mi"], 1))
         risk = max(0.0, 15 - (r["neg_pct"] or 0) * 0.6 - abs(r.get("basis") or 0) * 0.5)
+        r["reachable"] = r["distance_mi"] <= prm["gentie_mi"]
         r["score"] = round(prof + cap + dist + risk)
         r["score_parts"] = {"Profitability": round(prof), "Capacity fit": cap, "Distance": round(dist), "Price risk": round(risk)}
-        r["verdict"] = ("Profitable & fits your size" if r["profitable"] and r["fits"] else
-                        "Profitable - capacity limited" if r["profitable"] else
-                        "Fits, not profitable" if r["fits"] else "Not profitable, capacity limited")
+        if r["fits"] is None:
+            r["verdict"] = "Profitable - capacity unknown" if r["profitable"] else "Not profitable"
+        else:
+            r["verdict"] = ("Profitable & fits your size" if r["profitable"] and r["fits"] else
+                            "Profitable - capacity limited" if r["profitable"] else
+                            "Fits, not profitable" if r["fits"] else "Not profitable, capacity limited")
         out.append(r)
     out.sort(key=lambda r: -r["score"])
     for i, r in enumerate(out, 1):
@@ -1072,10 +1185,11 @@ def rank_nodes(rows, metrics, project, prm):
 def ranking_summary(ranked):
     real = [r for r in ranked if not r["proxy"]]
     uniq = lambda rows: len({r["node"] for r in rows})
+    good = [r for r in ranked if r["profitable"] and r["fits"]]
     return {"screened": len(ranked), "nodes": uniq(real), "proxy_subs": len([r for r in ranked if r["proxy"]]),
             "solar_ok": uniq([r for r in real if r["solar_ok"]]), "bess_ok": uniq([r for r in real if r["bess_ok"]]),
             "solar_ok_all": len([r for r in ranked if r["solar_ok"]]), "bess_ok_all": len([r for r in ranked if r["bess_ok"]]),
-            "fit_profitable": len([r for r in ranked if r["profitable"] and r["fits"]])}
+            "fit_profitable": len(good), "fit_profitable_reach": len([r for r in good if r["reachable"]])}
 
 
 def ranking_table(rank):
@@ -1083,7 +1197,8 @@ def ranking_table(rank):
             "columns": ["Rank", "Node", "Substation", "Dist (mi)", "kV", "Est. injection MW", "Est. withdrawal MW",
                         "Queued MW", "Solar capture $/MWh", "BESS $/kW-yr", "Neg. hours %", "Verdict", "Score"],
             "rows": [[r["rank"], r["node"] + (" (proxy)" if r["proxy"] else ""), r["substation"], r["distance_mi"], r["kv"],
-                      r["injection"], r["withdrawal"], r["queued_mw"],
+                      r["injection"] if r["injection"] is not None else "?",
+                      r["withdrawal"] if r["withdrawal"] is not None else "?", r["queued_mw"],
                       None if pd.isna(r["solar_capture"]) else round(r["solar_capture"], 2),
                       None if pd.isna(r["bess_total_kw_yr"]) else round(r["bess_total_kw_yr"], 1),
                       round(r["neg_pct"], 1), r["verdict"], r["score"]] for r in rank["rows"]][:40]}
@@ -1094,7 +1209,7 @@ def ranking_paragraphs(rank):
     s, prm = rank["summary"], rank["params"]
     top = rank["rows"][0] if rank["rows"] else None
     out = [f"Node screening for {sp.describe(rank['project'])}: {s['screened']} substation / node pairs within "
-           f"{prm['max_mi']} mi. {s['nodes']} distinct pricing nodes matched; {s['bess_ok']} profitable for BESS "
+           f"{prm['max_mi']} mi of the site ({s['fit_profitable_reach']} profitable and within a {prm['gentie_mi']}-mile gen-tie). {s['nodes']} distinct pricing nodes matched; {s['bess_ok']} profitable for BESS "
            f"(arbitrage + ${prm['bess_other']:,.0f}/kW-yr other revenue >= ${prm['bess_be']:,.0f}/kW-yr) and "
            f"{s['solar_ok']} for solar (capture price >= ${prm['solar_be']:,.0f}/MWh). {s['fit_profitable']} are both profitable "
            f"and estimated to take the full {rank['project']['mw']:,.0f} MW."]
@@ -1233,9 +1348,17 @@ def _plot_layout(fig, title, height=380, ytitle="$/MWh"):
 
 
 VERDICT_COLOR = {"Profitable & fits your size": "#1A7F4B", "Profitable - capacity limited": "#E0A100",
-                 "Fits, not profitable": "#C9C2BC", "Not profitable, capacity limited": "#E8392D"}
+                 "Profitable - capacity unknown": "#7DBE8F", "Fits, not profitable": "#C9C2BC",
+                 "Not profitable, capacity limited": "#E8392D", "Not profitable": "#E8392D"}
 VERDICT_ICON = {"Profitable & fits your size": "🟢", "Profitable - capacity limited": "🟡",
-                "Fits, not profitable": "⚪", "Not profitable, capacity limited": "🔴"}
+                "Profitable - capacity unknown": "🟢", "Fits, not profitable": "⚪",
+                "Not profitable, capacity limited": "🔴", "Not profitable": "🔴"}
+LIGHT_TILES = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+LIGHT_ATTR = "Esri, HERE, Garmin, OpenStreetMap contributors"
+
+
+def _fmt_mw(v):
+    return "?" if v is None else f"{v:,.0f}"
 
 
 def _gen_near_fn(eia_loader, site, radius):
@@ -1250,23 +1373,34 @@ def _gen_near_fn(eia_loader, site, radius):
         if proj.empty:
             return lambda s: 0.0
         proj = proj[proj["status"].isin(["Operating", "Under construction"])]
+        plat, plon, pmw = (np.radians(proj["lat"].values), np.radians(proj["lon"].values), proj["mw"].values)
 
         def near(s):
-            d = proj.apply(lambda r: _hav_mi(s["lat"], s["lon"], r["lat"], r["lon"]), axis=1) if len(proj) else []
-            return float(proj.loc[d <= 2.0, "mw"].sum()) if len(proj) else 0.0
+            if not len(pmw):
+                return 0.0
+            la, lo = math.radians(s["lat"]), math.radians(s["lon"])
+            a = np.sin((plat - la) / 2) ** 2 + np.cos(la) * np.cos(plat) * np.sin((plon - lo) / 2) ** 2
+            d = 3958.8 * 2 * np.arcsin(np.sqrt(np.clip(a, 0, 1)))
+            return float(pmw[d <= 2.0].sum())
         return near
     except Exception:
         return None
 
 
-def _rank_map(site, ranked, max_mi):
+def _rank_map(site, ranked, max_mi, gentie_mi):
     import folium
     lat, lon = site["centroid"]
-    m = folium.Map(location=[lat, lon], zoom_start=10 if max_mi > 12 else 11, tiles="CartoDB positron", control_scale=True)
+    zoom = 12 if max_mi <= 5 else 11 if max_mi <= 10 else 10 if max_mi <= 25 else 8 if max_mi <= 75 else 7 if max_mi <= 150 else 6
+    m = folium.Map(location=[lat, lon], zoom_start=zoom, tiles=LIGHT_TILES, attr=LIGHT_ATTR, control_scale=True,
+                   prefer_canvas=True)
     folium.GeoJson({"type": "Feature", "geometry": site["geometry"], "properties": {}},
                    style_function=lambda _: {"color": RED, "weight": 3, "fillColor": RED, "fillOpacity": 0.3},
                    tooltip=site["name"]).add_to(m)
-    folium.Circle([lat, lon], radius=max_mi * 1609.34, color=NAVY, weight=1, fill=False, dash_array="6 6").add_to(m)
+    folium.Circle([lat, lon], radius=max_mi * 1609.34, color=NAVY, weight=1, fill=False, dash_array="6 6",
+                  tooltip=f"{max_mi}-mile search radius").add_to(m)
+    if gentie_mi < max_mi:
+        folium.Circle([lat, lon], radius=gentie_mi * 1609.34, color="#1A7F4B", weight=1.5, fill=False, dash_array="2 5",
+                      tooltip=f"{gentie_mi}-mile gen-tie reach from this site").add_to(m)
     best = {}
     for r in ranked:  # best row per substation
         if r["substation"] not in best or r["score"] > best[r["substation"]]["score"]:
@@ -1276,19 +1410,37 @@ def _rank_map(site, ranked, max_mi):
         tip = (f"#{r['rank']} {r['node']}{' (zone price)' if r['proxy'] else ''} · {r['substation']} · "
                f"{r['kv'] or '?'} kV · {r['distance_mi']} mi · score {r['score']} · {r['verdict']}")
         pop = (f"<b>#{r['rank']} {html.escape(r['node'])}</b><br>{html.escape(r['substation'])} · {r['kv'] or '?'} kV · "
-               f"{r['distance_mi']} mi<br>Est. injection {r['injection']:,} MW · withdrawal {r['withdrawal']:,} MW<br>"
+               f"{r['distance_mi']} mi<br>Est. injection {_fmt_mw(r['injection'])} MW · withdrawal {_fmt_mw(r['withdrawal'])} MW<br>"
                f"Solar capture ${r['solar_capture']:.2f}/MWh · BESS ${r['bess_total_kw_yr']:.0f}/kW-yr<br>"
                f"Queued at POI {r['queued_mw']:,} MW · score <b>{r['score']}</b>")
-        folium.CircleMarker([r["lat"], r["lon"]], radius=6 + r["score"] / 9, color="#FFFFFF", weight=1.5, fill=True,
+        folium.CircleMarker([r["lat"], r["lon"]], radius=4 + r["score"] / 10, color="#FFFFFF", weight=1.2, fill=True,
                             fill_color=color, fill_opacity=0.92, tooltip=tip, popup=folium.Popup(pop, max_width=320)).add_to(m)
-        folium.Marker([r["lat"], r["lon"]], icon=folium.DivIcon(
-            html=f'<div style="font:800 10px Arial;color:#fff;margin:-6px 0 0 -4px">{r["rank"]}</div>')).add_to(m)
-    legend = "".join(f'<span style="color:{c}">&#9679;</span> {k}<br>' for k, c in VERDICT_COLOR.items())
+        if r["rank"] <= 20:
+            folium.Marker([r["lat"], r["lon"]], icon=folium.DivIcon(
+                html=f'<div style="font:800 10px Arial;color:#fff;margin:-6px 0 0 -4px">{r["rank"]}</div>')).add_to(m)
+    legend = "".join(f'<span style="color:{c}">&#9679;</span> {k}<br>' for k, c in VERDICT_COLOR.items()
+                     if k != "Not profitable")
     m.get_root().html.add_child(folium.Element(
         '<div style="position:absolute;bottom:20px;left:10px;z-index:9999;background:#fff;border:1px solid #E7E0DB;'
         f'border-radius:8px;padding:8px 10px;font:12px Arial;color:#171923;line-height:1.55">{legend}'
-        'Number = rank · size = score</div>'))
+        'Number = rank (top 20) · size = score</div>'))
     return m
+
+
+@_cache(ttl=24 * 3600, show_spinner=False)
+def _cached_rank_subs(lat, lon, radius):
+    """Substations for ranking: HIFLD (60 kV+, plus unknown voltage within 25 mi) and named OSM within 75 mi."""
+    notes = []
+    subs = hifld_substations_radius(lat, lon, radius, include_unknown=radius <= 25)
+    osm = []
+    if radius <= 75:
+        osm, err = osm_substations(lat, lon, radius)
+        if err:
+            notes.append(err)
+        osm = [o for o in osm if o.get("name")]
+    else:
+        notes.append("OpenStreetMap names are only added up to 75 miles; beyond that HIFLD names are used.")
+    return merge_substations(subs, osm), notes
 
 
 def _write_g_section():
@@ -1308,7 +1460,7 @@ def _write_g_section():
         ui.set_extra_section("G", {"title": "G - Grid & Nodal Pricing", "paragraphs": paras, "tables": tables, "images": images})
 
 
-def render_node_ranking(site, dd, subs, nodes, market, zone, hub, radius, eia_loader=None):
+def render_node_ranking(site, dd, subs, resolve_fn, market, radius, eia_loader=None):
     import json
 
     from streamlit_folium import st_folium
@@ -1317,45 +1469,65 @@ def render_node_ranking(site, dd, subs, nodes, market, zone, hub, radius, eia_lo
 
     st.markdown('<div class="section-title">Profitable nodes for your project</div>', unsafe_allow_html=True)
     p = sp.render_project_inputs(dd, compact=True)
-    st.caption(f"Project: **{sp.describe(p)}** (shared with the I tab). Each nearby substation is checked for distance, "
-               "estimated injection / withdrawal headroom and its node's day-ahead prices.")
-    c = st.columns(6)
+    st.caption(f"Project: **{sp.describe(p)}** (shared with the I tab). Each substation in the search radius is checked for "
+               "distance, estimated injection / withdrawal headroom and its node's day-ahead prices.")
+    c = st.columns(7)
     with c[0]:
-        max_mi = st.slider("Max gen-tie distance (mi)", 2, int(radius), min(10, int(radius)), key="signal_g_rank_mi")
+        max_mi = st.selectbox("Search radius", RANK_RADII, index=RANK_RADII.index(25), key="signal_g_rank_radius",
+                              format_func=lambda v: f"{v} miles")
     with c[1]:
-        days = st.selectbox("Price history", [14, 30, 60], index=1, key="signal_g_rank_days", format_func=lambda d: f"{d} days")
+        gentie_mi = st.number_input("Gen-tie reach (mi)", 1, 50, 10, 1, key="signal_g_gentie",
+                                    help="Nodes within this distance can be reached from THIS site; farther nodes are "
+                                         "alternative locations for the same project.")
     with c[2]:
+        days = st.selectbox("Price history", [14, 30, 60], index=1, key="signal_g_rank_days", format_func=lambda d: f"{d} days")
+    with c[3]:
         solar_be = st.number_input("Solar breakeven ($/MWh)", 10.0, 200.0, 40.0, 1.0, key="signal_g_solar_be",
                                    help="Price the solar project needs (its levelised cost). Your assumption.")
-    with c[3]:
-        solar_cf = st.number_input("Solar capacity factor", 0.12, 0.40, 0.25, 0.01, key="signal_g_solar_cf")
     with c[4]:
+        solar_cf = st.number_input("Solar capacity factor", 0.12, 0.40, 0.25, 0.01, key="signal_g_solar_cf")
+    with c[5]:
         bess_be = st.number_input("BESS breakeven ($/kW-yr)", 10.0, 400.0, 90.0, 5.0, key="signal_g_bess_be",
                                   help="Annual revenue the battery needs per kW. Your assumption.")
-    with c[5]:
+    with c[6]:
         bess_other = st.number_input("Other BESS revenue ($/kW-yr)", 0.0, 300.0, 0.0, 5.0, key="signal_g_bess_other",
                                      help="Capacity, ancillary or tolling revenue added on top of arbitrage.")
     use_eia = st.toggle("Count existing generation near each substation (EIA-860M, slower the first time)",
                         value=eia_loader is not None, disabled=eia_loader is None, key="signal_g_rank_eia")
-    prm = {"max_mi": max_mi, "days": days, "solar_be": solar_be, "solar_cf": solar_cf, "bess_be": bess_be,
-           "bess_other": bess_other, "rte": st.session_state.get("signal_g_rte", 0.85),
+    if max_mi >= 100:
+        st.caption(f"A {max_mi}-mile search can cover thousands of substations; the 400 best candidates (priced nodes first, "
+                   "then nearest) are ranked, and loading prices can take a minute.")
+    prm = {"max_mi": max_mi, "gentie_mi": gentie_mi, "days": days, "solar_be": solar_be, "solar_cf": solar_cf,
+           "bess_be": bess_be, "bess_other": bess_other, "rte": st.session_state.get("signal_g_rte", 0.85),
            "capture": st.session_state.get("signal_g_capture", 0.75)}
 
     i_res = st.session_state.get("signal_i_result")
     i_res = i_res if i_res and i_res.get("site_geom") == site["geometry"] else None
-    sig = (json.dumps(site["geometry"])[:500], market)
+    sig = (json.dumps(site["geometry"])[:500], market, max_mi)
     if st.button("Rank nodes", type="primary", key="signal_g_rank_run"):
+        lat, lon = site["centroid"]
+        notes = []
+        if max_mi <= radius:
+            rsubs = [x for x in subs if x["distance_mi"] <= max_mi]
+        else:
+            try:
+                with st.spinner(f"Finding substations within {max_mi} miles…"):
+                    rsubs, notes = _cached_rank_subs(round(lat, 4), round(lon, 4), max_mi)
+            except Exception as exc:
+                st.error(f"Substations within {max_mi} miles could not be loaded: {str(exc)[:200]}")
+                return
+        with st.spinner(f"Matching {len(rsubs):,} substations to {market} pricing nodes…"):
+            rnodes, zone, hub = resolve_fn(rsubs)
         gen_fn = None
         if use_eia:
             with st.spinner("Loading existing generation (EIA-860M)…"):
-                gen_fn = _gen_near_fn(eia_loader, site, radius)
-        rows = node_candidates(subs, nodes, market, zone, hub, max_mi, i_res, gen_fn)
+                gen_fn = _gen_near_fn(eia_loader, site, max_mi)
+        rows = node_candidates(rsubs, rnodes, market, zone, hub, max_mi, i_res, gen_fn)
         if not rows:
-            hv = [x for x in subs if not x.get("max_kv") or x["max_kv"] >= 60]
-            near = min((x["distance_mi"] for x in hv), default=None)
-            st.warning(f"No substations of 60 kV+ (or unknown voltage) within {max_mi} miles of the site."
-                       + (f" The nearest is {near:.1f} miles away: raise **Max gen-tie distance**." if near else
-                          f" None were found within the {radius}-mile search radius either; check the notes under the map above."))
+            near = min((x["distance_mi"] for x in rsubs), default=None)
+            st.warning(f"No substations of 60 kV+ (or named, unknown voltage) within {max_mi} miles."
+                       + (f" The nearest found is {near:.1f} miles away: choose a larger radius." if near else
+                          " Choose a larger radius."))
             return
         locs = tuple(dict.fromkeys([r["node"] for r in rows] + ([hub] if hub else [])))
         try:
@@ -1365,23 +1537,27 @@ def render_node_ranking(site, dd, subs, nodes, market, zone, hub, radius, eia_lo
             st.error(f"Prices could not be loaded: {exc}")
             return
         up = prices["location"].str.upper()
-        series = {l: prices[up == l.upper()].groupby("time")["price"].mean().sort_index() for l in locs}
+        groups = {k: g.groupby("time")["price"].mean().sort_index() for k, g in prices.groupby(up)}
+        series = {l: groups.get(l.upper(), pd.Series(dtype=float)) for l in locs}
         hub_s = series.get(hub)
         any_s = next((v for v in series.values() if len(v)), None)
         if any_s is None:
             st.error("No prices came back for these nodes.")
             return
-        lat, lon = site["centroid"]
         shape = solar_shape(any_s.index, lat, lon, market)
-        metrics = {l: node_metrics(v, shape.reindex(v.index), p.get("hours", 4), prm["rte"], prm["capture"], hub_s)
-                   for l, v in series.items() if len(v)}
-        st.session_state["signal_g_rank_raw"] = {"sig": sig, "rows": rows, "metrics": metrics,
-                                                 "source": prices.attrs.get("source", market), "queue": bool(i_res),
-                                                 "eia": gen_fn is not None}
+        with st.spinner(f"Scoring {len(locs)} nodes…"):
+            metrics = {l: node_metrics(v, shape.reindex(v.index), p.get("hours", 4), prm["rte"], prm["capture"], hub_s)
+                       for l, v in series.items() if len(v)}
+        st.session_state["signal_g_rank_raw"] = {"sig": sig, "rows": rows, "metrics": metrics, "notes": notes,
+                                                 "n_subs": len(rsubs), "source": prices.attrs.get("source", market),
+                                                 "queue": bool(i_res), "eia": gen_fn is not None}
     raw = st.session_state.get("signal_g_rank_raw")
     if not raw or raw["sig"] != sig:
-        st.caption("Press **Rank nodes** to price every nearby node and count how many are profitable for your project.")
+        st.caption("Press **Rank nodes** to price every node in the search radius and count how many are profitable for "
+                   "your project.")
         return
+    for n in raw.get("notes", []):
+        st.caption(f"Note: {n}")
     ranked = rank_nodes(raw["rows"], raw["metrics"], p, prm)  # re-ranks instantly when inputs change
     summ = ranking_summary(ranked)
     rank = {"rows": ranked, "summary": summ, "params": prm, "project": dict(p)}
@@ -1391,10 +1567,12 @@ def render_node_ranking(site, dd, subs, nodes, market, zone, hub, radius, eia_lo
         st.warning("Prices were not returned for any candidate node.")
         return
 
-    cells = [("Nodes screened", f"{summ['nodes']}", f"+ {summ['proxy_subs']} substations priced at the zone / hub"),
+    cells = [("Nodes screened", f"{summ['nodes']}", f"{raw['n_subs']:,} substations in {max_mi} mi · "
+                                                     f"+{summ['proxy_subs']} priced at zone / hub"),
              ("Profitable for BESS", f"{summ['bess_ok']}", f"of {summ['nodes']} nodes (≥ ${bess_be:,.0f}/kW-yr)"),
              ("Profitable for Solar", f"{summ['solar_ok']}", f"of {summ['nodes']} nodes (≥ ${solar_be:,.0f}/MWh)"),
-             (f"Profitable & take {p['mw']:,.0f} MW", f"{summ['fit_profitable']}", f"for your {p['tech']} project")]
+             (f"Profitable & take {p['mw']:,.0f} MW", f"{summ['fit_profitable']}",
+              f"{summ['fit_profitable_reach']} within your {gentie_mi}-mile gen-tie")]
     st.markdown('<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:8px 0 12px">'
                 + "".join(f'<div style="background:#fff;border:1px solid #E7E0DB;border-radius:12px;padding:10px 14px;'
                           f'{"border-top:3px solid #1A7F4B;" if i == 3 else ""}">'
@@ -1403,20 +1581,38 @@ def render_node_ranking(site, dd, subs, nodes, market, zone, hub, radius, eia_lo
                           f'<div style="font-size:11.5px;color:#6B6F76">{c_}</div></div>' for i, (a, b, c_) in enumerate(cells))
                 + '</div>', unsafe_allow_html=True)
 
+    f1, f2 = st.columns([1.4, 1])
+    with f1:
+        show = st.radio("Show", ["All nodes", "Profitable only", "Profitable & fits my size", "Within my gen-tie reach"],
+                        horizontal=True, key="signal_g_rank_show")
+    view = ranked
+    if show == "Profitable only":
+        view = [r for r in ranked if r["profitable"]]
+    elif show == "Profitable & fits my size":
+        view = [r for r in ranked if r["profitable"] and r["fits"]]
+    elif show == "Within my gen-tie reach":
+        view = [r for r in ranked if r["reachable"]]
+    with f2:
+        st.caption(f"{len(view)} of {len(ranked)} rows shown")
+    if not view:
+        st.info("No nodes match this filter. Try another filter, a larger radius, or check your breakeven assumptions.")
+        return
+
     left, right = st.columns([1.05, 1])
     with left:
-        st_folium(_rank_map(site, ranked, max_mi), height=460, use_container_width=True, key="signal_g_rank_map",
-                  returned_objects=[])
+        st_folium(_rank_map(site, view, max_mi, gentie_mi), height=480, use_container_width=True,
+                  key=f"signal_g_rank_map_{max_mi}_{show}", returned_objects=[])
     with right:
-        for r in ranked[:5]:
+        for r in view[:5]:
             col = VERDICT_COLOR[r["verdict"]]
             st.markdown(
                 f'<div style="border:1px solid #E7E0DB;border-left:4px solid {col};border-radius:10px;padding:8px 12px;'
                 f'margin-bottom:7px;background:#fff;color:#171923"><div style="display:flex;justify-content:space-between">'
                 f'<b>#{r["rank"]} {html.escape(r["node"])}</b><span style="font-weight:800;color:{col}">{r["score"]}</span></div>'
                 f'<div style="font-size:12px;color:#4A4F57">{html.escape(r["substation"])} · {r["kv"] or "?"} kV · '
-                f'{r["distance_mi"]} mi{" · zone price" if r["proxy"] else ""}</div>'
-                f'<div style="font-size:12px;color:#4A4F57">Inj ~{r["injection"]:,} MW · Wdr ~{r["withdrawal"]:,} MW · '
+                f'{r["distance_mi"]} mi{" · within gen-tie reach" if r["reachable"] else ""}'
+                f'{" · zone price" if r["proxy"] else ""}</div>'
+                f'<div style="font-size:12px;color:#4A4F57">Inj ~{_fmt_mw(r["injection"])} MW · Wdr ~{_fmt_mw(r["withdrawal"])} MW · '
                 f'Solar ${r["solar_capture"]:.1f}/MWh · BESS ${r["bess_total_kw_yr"]:.0f}/kW-yr</div>'
                 f'<div style="font-size:12px;color:{col};font-weight:700">{VERDICT_ICON[r["verdict"]]} {r["verdict"]}</div></div>',
                 unsafe_allow_html=True)
@@ -1424,35 +1620,43 @@ def render_node_ranking(site, dd, subs, nodes, market, zone, hub, radius, eia_lo
     df = pd.DataFrame([{
         "Rank": r["rank"], "Verdict": f"{VERDICT_ICON[r['verdict']]} {r['verdict']}", "Score": r["score"],
         "Node": r["node"] + (" (zone price)" if r["proxy"] else ""), "Substation": r["substation"],
-        "Distance (mi)": r["distance_mi"], "kV": r["kv"], "Est. injection (MW)": r["injection"],
-        "Est. withdrawal (MW)": r["withdrawal"], "Existing gen ≤2 mi (MW)": r["existing_gen_mw"] if raw["eia"] else None,
+        "Distance (mi)": r["distance_mi"], "In gen-tie reach": r["reachable"], "kV": r["kv"],
+        "Est. injection (MW)": r["injection"], "Est. withdrawal (MW)": r["withdrawal"],
+        "Existing gen ≤2 mi (MW)": r["existing_gen_mw"] if raw["eia"] else None,
         "Queued at POI (MW)": r["queued_mw"] if raw["queue"] else None,
         "Solar capture ($/MWh)": r["solar_capture"], "Solar ($/kW-yr)": r["solar_kw_yr"],
         f"BESS {p.get('hours', 4)}h ($/kW-yr)": r["bess_total_kw_yr"], "Avg LMP ($/MWh)": r["avg"],
         "Basis to hub ($/MWh)": r.get("basis"), "Negative hours (%)": r["neg_pct"],
         "Solar profitable": r["solar_ok"], "BESS profitable": r["bess_ok"], "Fits your size": r["fits"],
-    } for r in ranked]).dropna(axis=1, how="all")
+    } for r in view]).dropna(axis=1, how="all")
     cc = st.column_config
     money = lambda f="$%.2f": cc.NumberColumn(format=f)
-    st.dataframe(df, hide_index=True, use_container_width=True, height=min(560, 42 + 35 * len(df)), column_config={
+    st.dataframe(df, hide_index=True, use_container_width=True, height=min(600, 42 + 35 * len(df)), column_config={
         "Score": cc.ProgressColumn("Score", min_value=0, max_value=100, format="%d"),
         "kV": cc.NumberColumn(format="%.0f"), "Distance (mi)": cc.NumberColumn(format="%.1f"),
+        "Est. injection (MW)": cc.NumberColumn(format="%.0f"), "Est. withdrawal (MW)": cc.NumberColumn(format="%.0f"),
         "Solar capture ($/MWh)": money(), "Solar ($/kW-yr)": money("$%.0f"),
         f"BESS {p.get('hours', 4)}h ($/kW-yr)": money("$%.0f"), "Avg LMP ($/MWh)": money(),
         "Basis to hub ($/MWh)": money(), "Negative hours (%)": cc.NumberColumn(format="%.1f%%")})
+    st.download_button("Download node ranking (CSV)", df.to_csv(index=False).encode(), file_name="node_ranking.csv",
+                       mime="text/csv", key="signal_g_rank_csv")
     st.caption(
-        f"Score = profitability for your project (40) + capacity fit vs {p['mw']:,.0f} MW (25) + distance (20) + price risk from "
-        "negative hours and basis (15). Solar capture = price weighted by a clear-sky solar profile for this site. BESS = one "
-        "cycle a day at the best windows × capture rate, plus your other revenue. Injection / withdrawal are screening "
-        "estimates (voltage class × outlets, less existing generation and queued MW) — not ISO hosting-capacity results."
+        f"Score = profitability for your project (40) + capacity fit vs {p['mw']:,.0f} MW (25; neutral 10 when voltage is not "
+        f"recorded) + distance within the {max_mi}-mile radius (20) + price risk from negative hours and basis (15). Solar "
+        "capture = price weighted by a clear-sky solar profile. BESS = one cycle a day at the best windows × capture rate, "
+        "plus your other revenue. Injection / withdrawal are screening estimates (voltage class × outlets, less existing "
+        "generation and queued MW), not ISO hosting-capacity results."
         + ("" if raw["queue"] else " Load the queue in the I tab to subtract queued MW at each POI."))
 
     def _pick():
         st.session_state[f"signal_g_node_{market}"] = st.session_state["signal_g_rank_pick"]
         st.session_state["signal_g_autorun"] = True
-    opts = list(dict.fromkeys(r["node"] for r in ranked))
+    opts = list(dict.fromkeys(r["node"] for r in view))
+    first = {}
+    for r in view:
+        first.setdefault(r["node"], r)
     st.selectbox("Open full LMP analysis for", opts, key="signal_g_rank_pick", on_change=_pick,
-                 format_func=lambda n: next(f"#{r['rank']} {n} · {r['substation']} · score {r['score']}" for r in ranked if r["node"] == n))
+                 format_func=lambda n: f"#{first[n]['rank']} {n} · {first[n]['substation']} · score {first[n]['score']}")
 
 
 def render_signal_g(site, dd, eia_loader=None):
@@ -1557,6 +1761,7 @@ def render_signal_g(site, dd, eia_loader=None):
                 except Exception as exc:
                     node_err = f"ERCOT settlement point list unavailable: {str(exc)[:120]}"
             nodes, zone, hub = resolve_ercot_nodes(subs, sp_df, sp_names, lat, lon)
+            resolve_fn = lambda ss, _a=sp_df, _b=sp_names: resolve_ercot_nodes(ss, _a, _b, lat, lon)
             with m2:
                 st.caption(("Substations matched to ERCOT resource nodes using **" + sp_path.name + "**.") if sp_df is not None else
                            "No ERCOT Settlement Points file in the repo, so node names are matched from ERCOT's price "
@@ -1567,6 +1772,7 @@ def render_signal_g(site, dd, eia_loader=None):
             nodes = [{"node": h, "type": "Proxy hub", "substation": "", "site_substation": "", "distance_mi": None,
                       "kv": "", "zone": "", "hub": hub, "confidence": "Proxy"}
                      for h in [hub] + [x for x in HUBS.get(market, []) if x != hub]]
+            resolve_fn = lambda ss, _n=nodes, _h=hub: (_n, None, _h)
             with m2:
                 st.caption("No organised market at this site, so only hub prices of the chosen market are offered as a proxy.")
         else:
@@ -1577,6 +1783,7 @@ def render_signal_g(site, dd, eia_loader=None):
             except Exception as exc:
                 node_err = str(exc)[:220]
             nodes = resolve_gs_nodes(subs, locations, market, hub)
+            resolve_fn = lambda ss, _l=locations, _h=hub: (resolve_gs_nodes(ss, _l, market, _h), None, _h)
             if not nodes:
                 nodes = [{"node": h, "type": "Hub / zone", "substation": "", "site_substation": "", "distance_mi": None,
                           "kv": "", "zone": "", "hub": hub, "confidence": "Reference"}
@@ -1590,7 +1797,7 @@ def render_signal_g(site, dd, eia_loader=None):
     if is_proxy:
         st.caption("No nodal market here, so every substation is priced at the proxy hub below: the ranking then "
                    "differs only by distance and estimated capacity.")
-    render_node_ranking(site, dd, subs, nodes, market, zone, hub, radius, eia_loader)
+    render_node_ranking(site, dd, subs, resolve_fn, market, radius, eia_loader)
     st.markdown('<div class="section-title">LMP analysis for one node</div>', unsafe_allow_html=True)
 
     local = [n for n in nodes if n["confidence"] not in ("Reference", "Proxy")]
