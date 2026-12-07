@@ -14,4 +14,6 @@ shapely
 reportlab
 matplotlib
 gridstatus
-
+tifffile
+pyproj
+contourpy
