@@ -27,6 +27,9 @@ from fpdf import FPDF
 # - parceled_client.py: Parceled lookup with full-field discovery
 from signal_site_ui import render_signal_s, render_active_site_banner, get_due_diligence
 from parceled_client import lookup_parcel
+import signal_charts
+
+signal_charts.apply()  # dark, readable axes, labels and legends on every chart in every tab
 
 
 # ============================================================
