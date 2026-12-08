@@ -870,6 +870,8 @@ section.main h1, section.main h2, section.main h3, section.main h4 { color: #111
 .stApp [data-baseweb="select"] > div > div > div { background-color: transparent !important; }
 .stApp [data-baseweb="select"] svg { fill: #55515A !important; color: #55515A !important; }
 
+.signal-hero-wrap { text-align: center; margin: 0 0 10px; }
+.signal-hero-wrap .eyebrow, .signal-hero-wrap .hero, .signal-hero-wrap .subtitle { text-align: center !important; }
 /* ---------- Secondary right-hand panel: hero, AI copilot, technology filter, register KPIs ---------- */
 @media (min-width: 1200px) {
     .block-container { padding-right: calc(1rem + 360px) !important; }
@@ -906,6 +908,7 @@ section.main h1, section.main h2, section.main h3, section.main h4 { color: #111
 .st-key-signal_side_panel .ss-ai-live { display: none !important; }
 .st-key-signal_side_panel .stButton button { font-size: 11px !important; min-height: 30px !important; padding: 3px 6px !important; }
 .st-key-signal_side_panel .stButton button p { font-size: 11px !important; }
+.st-key-signal_side_panel .stButton button, .st-key-signal_side_panel .stButton button p { white-space: normal !important; overflow: visible !important; text-overflow: clip !important; line-height: 1.2 !important; }
 .st-key-signal_side_panel [data-testid="stChatMessage"] { padding: 6px 8px !important; }
 .st-key-signal_side_panel [data-testid="stChatMessage"] p,
 .st-key-signal_side_panel [data-testid="stChatMessage"] li { font-size: 12px !important; line-height: 1.4 !important; }
@@ -2139,12 +2142,11 @@ with st.container(key="signal_header", width="stretch"):
 # Secondary panel (hero, AI copilot, technology filter, register KPIs) - shown small on the right.
 _side_panel = st.container(key="signal_side_panel")
 
-with _side_panel:
-    st.markdown("""
-    <div class="eyebrow">● LOCATION INTELLIGENCE / UNITED STATES</div>
-    <div class="hero">Find the right place to build.</div>
-    <div class="subtitle">Location and Site Intelligence for Renewable Energy and Large Loads</div>
-    """, unsafe_allow_html=True)
+st.markdown("""
+<div class="signal-hero-wrap"><div class="eyebrow">● LOCATION INTELLIGENCE / UNITED STATES</div>
+<div class="hero">Find the right place to build.</div>
+<div class="subtitle">Location and Site Intelligence for Renewable Energy and Large Loads</div></div>
+""", unsafe_allow_html=True)
 
 
 # ============================================================
