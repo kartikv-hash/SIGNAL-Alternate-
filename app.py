@@ -32,6 +32,25 @@ import signal_charts
 signal_charts.apply()  # dark, readable axes, labels and legends on every chart in every tab
 
 
+def _load_tab(module_name, func_name):
+    """Import a SIGNAL tab and show the real reason if it fails (Streamlit Cloud hides import errors)."""
+    import importlib
+    import traceback
+    try:
+        mod = importlib.import_module(module_name)
+        return getattr(mod, func_name)
+    except Exception as exc:
+        path = Path(__file__).resolve().parent / f"{module_name}.py"
+        size = f"{path.stat().st_size:,} bytes" if path.exists() else "FILE NOT FOUND beside app.py"
+        st.error(f"This tab could not load **{module_name}.py** ({size}).\n\n"
+                 f"**{type(exc).__name__}:** {exc}")
+        with st.expander("Technical details"):
+            st.code(traceback.format_exc()[-3000:])
+        st.caption("Usual fixes: make sure the latest version of this file (and signal_project.py, signal_geo.py, "
+                   "signal_interconnection.py) is in the GitHub repo beside app.py, then Manage app → Reboot app.")
+        st.stop()
+
+
 # ============================================================
 # SUNSTRIPE SELECT
 # Solar | Wind | Battery Energy Storage Systems
@@ -2791,7 +2810,7 @@ def fit_map_view(latitudes, longitudes, width=1350, height=700, zoom_padding=0.4
 
 
 if selected_signal == "A":
-    from signal_alternatives import render_signal_a
+    render_signal_a = _load_tab("signal_alternatives", "render_signal_a")
     from signal_site_ui import get_active_site as _a_active_site
     try:
         render_signal_a(
@@ -2810,7 +2829,7 @@ if selected_signal == "A":
 # ============================================================
 
 if selected_signal == "G":
-    from signal_grid import render_signal_g
+    render_signal_g = _load_tab("signal_grid", "render_signal_g")
     from signal_site_ui import get_active_site as _g_active_site
     try:
         render_signal_g(_g_active_site(), get_due_diligence(), eia_loader=lambda: load_eia_assets()[0])
@@ -3496,7 +3515,7 @@ if selected_signal == "G":
 if selected_signal == "I":
     st.markdown('<div class="section-title">I | Interconnection</div>', unsafe_allow_html=True)
     st.caption("Size your project against this site, then see every interconnection request around it.")
-    from signal_interconnection import render_signal_i
+    render_signal_i = _load_tab("signal_interconnection", "render_signal_i")
     from signal_site_ui import get_active_site
     render_signal_i(get_active_site(), get_due_diligence())
 
@@ -6315,7 +6334,7 @@ if selected_signal == "I":
 # SIGNAL N — NEIGHBORHOOD & COMMUNITY SENTIMENTS
 # ============================================================
 if selected_signal == "N":
-    from signal_community import render_signal_n
+    render_signal_n = _load_tab("signal_community", "render_signal_n")
     from signal_site_ui import get_active_site as _n_active_site
     try:
         render_signal_n(_n_active_site(), get_due_diligence())
@@ -6504,7 +6523,7 @@ def _land_get_field(record, aliases):
 
 
 if selected_signal == "L":
-    from signal_land import render_signal_l
+    render_signal_l = _load_tab("signal_land", "render_signal_l")
     from signal_site_ui import get_active_site as _l_active_site
     try:
         render_signal_l(_l_active_site(), get_due_diligence(), lookup_parcel=lookup_parcel,
