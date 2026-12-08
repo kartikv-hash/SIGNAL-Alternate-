@@ -1,6883 +1,3838 @@
-import io
-import json
-import os
-import hashlib
-import re
-import zipfile
-import xml.etree.ElementTree as ET
-from pathlib import Path
-from urllib.parse import urljoin
+# Sunstripe Intel - single-file build. Needs only app.py + requirements.txt.
 
-import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
-import requests
-import streamlit as st
-import numpy as np
-import folium
-import pydeck as pdk
-from folium.plugins import Draw, MousePosition
-from streamlit_folium import st_folium
-from datetime import datetime, timedelta
-from fpdf import FPDF
+# ======================================================================
+# core/sources.py
+# ======================================================================
+# Source registry.
+#
+# Every source has:
+#   - feeds:    direct RSS/Atom feed URLs (tried first)
+#   - fallback: a Google News query used if every direct feed fails or returns nothing
+#   - home:     default country used only when an article mentions no country at all
+#   - focus:    sectors the outlet mostly covers (used as a weak hint for tagging)
+#
+# Add or edit sources here; nothing else in the code needs to change.
+from urllib.parse import quote_plus
 
-# Companion modules (keep beside app.py):
-# - signal_geo.py / signal_exports.py / signal_site_ui.py: SIGNAL S site selection,
-#   public-data due diligence, and the PDF / Excel / KMZ / SHP / DXF site package
-# - parceled_client.py: Parceled lookup with full-field discovery
-from signal_site_ui import render_signal_s, render_active_site_banner, get_due_diligence
-from parceled_client import lookup_parcel
+GN_BASE = "https://news.google.com/rss/search?q={q}&hl={hl}&gl={gl}&ceid={gl}:{lang}"
 
 
-# ============================================================
-# SUNSTRIPE SELECT
-# Solar | Wind | Battery Energy Storage Systems
-# ============================================================
+def google_news(query: str, region: str = "US") -> str:
+    hl, gl, lang = {"IN": ("en-IN", "IN", "en"), "GB": ("en-GB", "GB", "en")}.get(
+        region, ("en-US", "US", "en")
+    )
+    return GN_BASE.format(q=quote_plus(query), hl=hl, gl=gl, lang=lang)
 
-st.set_page_config(
-    page_title="Sunstripe SELECT",
-    page_icon="S",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
 
-BG = "#FBF9F7"
-NAVY = "#050714"
-RED = "#E8392D"
-BLACK = "#000000"
-WHITE = "#FFFFFF"
-LINE = "#E7E0DB"
-FONT = "Inter, 'DM Sans', Arial, sans-serif"
+SOURCES = [
+    # ---------------- Trade media: global / US ----------------
+    {"name": "pv magazine", "feeds": ["https://www.pv-magazine.com/feed/"],
+     "fallback": google_news("site:pv-magazine.com when:7d"), "home": None,
+     "focus": ["Solar", "BESS"], "kind": "media"},
+    {"name": "pv magazine USA", "feeds": ["https://pv-magazine-usa.com/feed/"],
+     "fallback": google_news("site:pv-magazine-usa.com when:7d"), "home": "United States",
+     "focus": ["Solar", "BESS"], "kind": "media"},
+    {"name": "pv magazine India", "feeds": ["https://www.pv-magazine-india.com/feed/"],
+     "fallback": google_news("site:pv-magazine-india.com when:7d", "IN"), "home": "India",
+     "focus": ["Solar", "BESS"], "kind": "media"},
+    {"name": "Utility Dive", "feeds": ["https://www.utilitydive.com/feeds/news/"],
+     "fallback": google_news("site:utilitydive.com when:7d"), "home": "United States",
+     "focus": ["Grid"], "kind": "media"},
+    {"name": "Energy-Storage.news", "feeds": ["https://www.energy-storage.news/feed/"],
+     "fallback": google_news("site:energy-storage.news when:7d"), "home": None,
+     "focus": ["BESS"], "kind": "media"},
+    {"name": "ESS News", "feeds": ["https://www.ess-news.com/feed/"],
+     "fallback": google_news("site:ess-news.com when:7d"), "home": None,
+     "focus": ["BESS"], "kind": "media"},
+    {"name": "Renewables Now", "feeds": ["https://renewablesnow.com/news/news_feed/?topic=all"],
+     "fallback": google_news("site:renewablesnow.com when:7d"), "home": None,
+     "focus": [], "kind": "media"},
+    {"name": "Canary Media", "feeds": ["https://www.canarymedia.com/rss.rss"],
+     "fallback": google_news("site:canarymedia.com when:7d"), "home": "United States",
+     "focus": [], "kind": "media"},
+    {"name": "Recharge", "feeds": ["https://www.rechargenews.com/rss"],
+     "fallback": google_news("site:rechargenews.com when:7d"), "home": None,
+     "focus": ["Wind"], "kind": "media"},
+    {"name": "Windpower Monthly", "feeds": ["https://www.windpowermonthly.com/rss/news"],
+     "fallback": google_news("site:windpowermonthly.com when:7d"), "home": None,
+     "focus": ["Wind"], "kind": "media"},
+    {"name": "Data Center Dynamics", "feeds": ["https://www.datacenterdynamics.com/en/rss/"],
+     "fallback": google_news("site:datacenterdynamics.com when:7d"), "home": None,
+     "focus": ["Data Center"], "kind": "media"},
+    {"name": "Data Center Knowledge", "feeds": ["https://www.datacenterknowledge.com/rss.xml"],
+     "fallback": google_news("site:datacenterknowledge.com when:7d"), "home": None,
+     "focus": ["Data Center"], "kind": "media"},
 
-TECH_COLORS = {
-    "Solar": "#D9A72E",
-    "Wind": "#41986A",
-    "BESS": "#3979CC",
-    "Other": "#89817B",
-}
+    # ---------------- Trade media: India ----------------
+    {"name": "Mercom India", "feeds": ["https://www.mercomindia.com/feed"],
+     "fallback": google_news("site:mercomindia.com when:7d", "IN"), "home": "India",
+     "focus": [], "kind": "media"},
+    {"name": "Saur Energy", "feeds": ["https://www.saurenergy.com/feed"],
+     "fallback": google_news("site:saurenergy.com when:7d", "IN"), "home": "India",
+     "focus": ["Solar"], "kind": "media"},
+    {"name": "EQ Mag Pro", "feeds": ["https://www.eqmagpro.com/feed/"],
+     "fallback": google_news("site:eqmagpro.com when:7d", "IN"), "home": "India",
+     "focus": ["Solar"], "kind": "media"},
 
-# Transmission-line colors by nominal voltage (kV).
-# Requested examples: 138 kV = orange; 240 kV = green.
-VOLTAGE_COLORS = {
-    34.5: "#17A2B8",  # Teal
-    46:   "#5B8E7D",  # Sage
-    69:   "#8E44AD",  # Purple
-    115:  "#2F80ED",  # Blue
-    138:  "#F28C28",  # Orange
-    161:  "#D94841",  # Vermilion
-    230:  "#6C5CE7",  # Violet
-    240:  "#2E8B57",  # Green
-    345:  "#C49A00",  # Gold
-    500:  "#C1121F",  # Deep red
-    765:  "#343A40",  # Charcoal
-}
-UNKNOWN_VOLTAGE_COLOR = "#777777"
-CUSTOM_VOLTAGE_PALETTE = [
-    "#008C95", "#AA3377", "#4477AA", "#CC6677", "#228833",
-    "#66CCEE", "#AA4499", "#999933", "#332288", "#DDCC77",
+    # ---------------- Tender / RFP intelligence ----------------
+    # Official portals (SECI, NTPC) and paid aggregators (TendersOnTime, TendersInfo, IIR)
+    # do not publish open feeds, so we track every public mention of their tenders.
+    {"name": "SECI tenders", "feeds": [],
+     "fallback": google_news('SECI (tender OR RfS OR auction OR bids) when:14d', "IN"),
+     "home": "India", "focus": [], "kind": "tender"},
+    {"name": "NTPC / NHPC / SJVN tenders", "feeds": [],
+     "fallback": google_news('(NTPC OR NHPC OR SJVN OR NGEL) (tender OR bids OR EPC OR BESS) when:14d', "IN"),
+     "home": "India", "focus": [], "kind": "tender"},
+    {"name": "India state DISCOM tenders", "feeds": [],
+     "fallback": google_news('(GUVNL OR MSEDCL OR RUVNL OR NHPC OR "state discom") tender solar OR storage when:14d', "IN"),
+     "home": "India", "focus": [], "kind": "tender"},
+    {"name": "US utility RFPs", "feeds": [],
+     "fallback": google_news('utility "request for proposals" OR "all-source RFP" solar OR storage OR wind when:14d'),
+     "home": "United States", "focus": [], "kind": "tender"},
+    {"name": "Global storage tenders", "feeds": [],
+     "fallback": google_news('battery storage tender OR auction OR RFP when:14d'),
+     "home": None, "focus": ["BESS"], "kind": "tender"},
+    {"name": "Global wind auctions", "feeds": [],
+     "fallback": google_news('offshore OR onshore wind auction OR tender round when:14d'),
+     "home": None, "focus": ["Wind"], "kind": "tender"},
+    {"name": "Global solar tenders", "feeds": [],
+     "fallback": google_news('solar tender OR auction OR RFP MW when:14d'),
+     "home": None, "focus": ["Solar"], "kind": "tender"},
+    {"name": "Data center power RFPs", "feeds": [],
+     "fallback": google_news('data center (RFP OR "large load" OR "power purchase agreement") when:14d'),
+     "home": None, "focus": ["Data Center"], "kind": "tender"},
+
+    # ---------------- Market regulation ----------------
+    {"name": "FERC / US regulation", "feeds": [],
+     "fallback": google_news('FERC (order OR rule) (storage OR interconnection OR "large load" OR transmission) when:14d'),
+     "home": "United States", "focus": ["Grid"], "kind": "regulation"},
+    {"name": "India regulation (CERC/MNRE)", "feeds": [],
+     "fallback": google_news('(CERC OR MNRE OR "Ministry of Power") (order OR guidelines OR notification OR ALMM) when:14d', "IN"),
+     "home": "India", "focus": [], "kind": "regulation"},
+    {"name": "EU / UK regulation", "feeds": [],
+     "fallback": google_news('(Ofgem OR "European Commission" OR ACER) renewable OR storage OR grid rules when:14d', "GB"),
+     "home": None, "focus": [], "kind": "regulation"},
 ]
 
-EIA_PAGE = "https://www.eia.gov/electricity/data/eia860m/index.php"
-MAX_UPLOAD_MB = 50
-
-# Plotly renamed the Mapbox Express API to MapLibre in newer releases.
-# Select the available API at runtime so the app works across Streamlit Cloud
-# environments instead of crashing on px.scatter_mapbox in newer Plotly.
-USE_MAPLIBRE_API = hasattr(px, "scatter_map") and hasattr(go, "Scattermap")
-MAP_TRACE_CLASS = go.Scattermap if USE_MAPLIBRE_API else go.Scattermapbox
-MAP_LAYOUT_KEY = "map" if USE_MAPLIBRE_API else "mapbox"
-
-
-# ============================================================
-# THEME: SUNSTRIPE BLACK, IVORY AND RED
-# ============================================================
-
-st.markdown("""
-<style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=DM+Sans:wght@400;500;600;700&display=swap');
-
-/* One consistent, modern type system across Streamlit widgets and page content. */
-html, body, button, input, textarea, select,
-[data-testid="stAppViewContainer"] *,
-[data-testid="stSidebar"] * {
-    font-family: 'Inter', 'DM Sans', Arial, sans-serif !important;
-    -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
-}
-
-/* Keep Streamlit's icon glyphs on their own icon font. */
-.material-icons, .material-symbols-rounded, [data-testid="stIconMaterial"] {
-    font-family: 'Material Symbols Rounded', 'Material Icons' !important;
-}
-
-.stApp {
-    background: #FBF9F7;
-    color: #000000 !important;
-}
-
-.block-container {
-    max-width: 1500px;
-    padding-top: 1rem;
-    padding-bottom: 2rem;
-}
-
-#MainMenu, footer {
-    visibility: hidden;
-}
-
-header[data-testid="stHeader"] {
-    background: transparent;
-}
-
-/* Main-page typography */
-[data-testid="stAppViewContainer"] .main p,
-[data-testid="stAppViewContainer"] .main label,
-[data-testid="stAppViewContainer"] .main li,
-[data-testid="stAppViewContainer"] .main small,
-[data-testid="stAppViewContainer"] .main strong {
-    color: #000000;
-}
-
-/* Sunstripe SELECT header branding */
-.topbar {
-    background: transparent;
-    color: #FFFFFF;
-    margin: 0;
-    padding: 0;
-    border: 0;
-}
-
-.brand {
-    font-family: 'Inter', 'DM Sans', Arial, sans-serif !important;
-    text-align: center;
-    font-size: 25px;
-    font-weight: 800;
-    letter-spacing: -0.7px;
-    color: #FFFFFF !important;
-    line-height: 1.18;
-}
-
-.brand .accent {
-    color: #E8392D !important;
-}
-
-.brand-tagline {
-    text-align: center;
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 1.8px;
-    color: #FFFFFF !important;
-    text-transform: uppercase;
-    margin-top: 6px;
-}
-
-/* SIGNAL sits directly under the tagline, centered inside the same navy band. */
-.st-key-signal_header {
-    width: calc(100% + 2rem) !important;
-    max-width: none !important;
-    box-sizing: border-box !important;
-    margin: -1rem -1rem 1.35rem -1rem !important;
-    padding: 22px 24px 10px !important;
-    background: #050714 !important;
-    border-bottom: 2px solid #E8392D !important;
-}
-
-.st-key-signal_header [data-testid="stMarkdownContainer"] {
-    background: transparent !important;
-}
-
-.st-key-signal_header div[data-testid="stRadio"] {
-    display: block !important;
-    width: 100% !important;
-    max-width: none !important;
-    box-sizing: border-box !important;
-    margin: 10px 0 0 !important;
-    padding: 0 !important;
-    background: transparent !important;
-    border: 0 !important;
-}
-
-.st-key-signal_header div[data-testid="stRadio"] > label {
-    display: none !important;
-}
-
-.st-key-signal_header div[data-testid="stRadio"] div[role="radiogroup"] {
-    display: flex !important;
-    width: 100% !important;
-    justify-content: center !important;
-    align-items: center !important;
-    flex-direction: row !important;
-    flex-wrap: nowrap !important;
-    gap: clamp(12px, 2vw, 24px) !important;
-    padding: 0 !important;
-}
-
-.st-key-signal_header div[data-testid="stRadio"] div[role="radiogroup"] label {
-    display: inline-flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    min-width: 30px !important;
-    margin: 0 !important;
-    padding: 7px 10px !important;
-    border-radius: 9px !important;
-    cursor: pointer !important;
-    color: #FFFFFF !important;
-    font-size: 16px !important;
-    font-weight: 800 !important;
-    line-height: 1.2 !important;
-    background: transparent !important;
-    box-shadow: none;
-    transition: background .2s ease, color .2s ease, transform .2s ease !important;
-}
-
-/* Remove every visual part of Streamlit's radio control; keep the clickable labels. */
-.st-key-signal_header div[data-testid="stRadio"] input[type="radio"],
-.st-key-signal_header div[data-testid="stRadio"] label [data-baseweb="radio"],
-.st-key-signal_header div[data-testid="stRadio"] label > div:first-child,
-.st-key-signal_header div[data-testid="stRadio"] label svg {
-    display: none !important;
-}
-
-.st-key-signal_header div[data-testid="stRadio"] div[role="radiogroup"] label p,
-.st-key-signal_header div[data-testid="stRadio"] div[role="radiogroup"] label span,
-.st-key-signal_header div[data-testid="stRadio"] div[role="radiogroup"] label [data-testid="stMarkdownContainer"] {
-    color: #FFFFFF !important;
-    font-size: 16px !important;
-    font-weight: 800 !important;
-    margin: 0 !important;
-    line-height: 1.2 !important;
-}
-
-.st-key-signal_header div[data-testid="stRadio"] div[role="radiogroup"] label:has(input:checked) {
-    color: #FF3B35 !important;
-    background: rgba(255, 59, 53, .13) !important;
-    box-shadow: inset 0 -3px 0 #FF3B35 !important;
-}
-
-.st-key-signal_header div[data-testid="stRadio"] div[role="radiogroup"] label:has(input:checked) p,
-.st-key-signal_header div[data-testid="stRadio"] div[role="radiogroup"] label:has(input:checked) span {
-    color: #FF3B35 !important;
-}
-
-.st-key-signal_header div[data-testid="stRadio"] div[role="radiogroup"] label:hover {
-    background: rgba(255,255,255,.10) !important;
-    transform: translateY(-1px);
-}
-
-/* Main heading */
-.eyebrow {
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 1.5px;
-    text-transform: uppercase;
-    color: #E8392D !important;
-    margin: 5px 0 12px;
-}
-
-.hero {
-    font-family: 'Inter', 'DM Sans', Arial, sans-serif !important;
-    font-size: clamp(32px, 3.4vw, 43px);
-    font-weight: 700;
-    font-style: normal;
-    line-height: 1.18;
-    letter-spacing: -1.2px;
-    color: #E8392D !important;
-    margin: 10px 0 14px;
-}
-
-.subtitle {
-    font-size: 15px;
-    font-weight: 400;
-    line-height: 1.7;
-    color: #000000 !important;
-    max-width: 900px;
-    margin-bottom: 24px;
-}
-
-/* KPI cards */
-.kpi-card {
-    background: rgba(255,255,255,0.75);
-    border: 1px solid #E7E0DB;
-    padding: 17px 18px;
-    min-height: 100px;
-    border-radius: 2px;
-}
-
-.kpi-value {
-    font-size: 28px;
-    font-weight: 700;
-    line-height: 1.25;
-    color: #E8392D !important;
-    overflow-wrap: anywhere;
-}
-
-.kpi-label {
-    font-size: 12px;
-    font-weight: 500;
-    color: #000000 !important;
-    margin-top: 8px;
-    line-height: 1.5;
-}
-
-.section-title {
-    font-size: 16px;
-    font-weight: 700;
-    color: #000000 !important;
-    border-top: 1px solid #E7E0DB;
-    padding-top: 18px;
-    margin-top: 22px;
-    margin-bottom: 12px;
-}
-
-.pill-row {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-    margin: 14px 0 20px;
-}
-
-.pill {
-    border: 1px solid #E7E0DB;
-    border-radius: 20px;
-    padding: 7px 12px;
-    background: #FFFDFA;
-    color: #000000 !important;
-    font-size: 12px;
-    font-weight: 500;
-}
-
-/* Visible tabs */
-.stTabs [data-baseweb="tab-list"] {
-    gap: 22px;
-    border-bottom: 1px solid #E7E0DB;
-}
-
-.stTabs [data-baseweb="tab"] {
-    font-family: 'Inter', 'DM Sans', Arial, sans-serif !important;
-    font-size: 13px;
-    font-weight: 600;
-    background: transparent;
-    border-radius: 0;
-    padding: 12px 0;
-    color: #000000 !important;
-}
-
-.stTabs [data-baseweb="tab"] p,
-.stTabs [data-baseweb="tab"] span {
-    color: #000000 !important;
-    font-size: 13px !important;
-}
-
-.stTabs [aria-selected="true"],
-.stTabs [aria-selected="true"] p,
-.stTabs [aria-selected="true"] span {
-    color: #E8392D !important;
-}
-
-/* Metrics */
-div[data-testid="stMetric"] {
-    background: rgba(255,255,255,0.75);
-    border: 1px solid #E7E0DB;
-    border-radius: 2px;
-    padding: 14px;
-}
-
-div[data-testid="stMetricLabel"],
-div[data-testid="stMetricLabel"] * {
-    color: #000000 !important;
-}
-
-div[data-testid="stMetricValue"] {
-    font-family: 'Inter', 'DM Sans', Arial, sans-serif !important;
-    font-size: 26px;
-    font-weight: 700;
-    color: #E8392D !important;
-}
-
-/* Buttons */
-.stButton button,
-.stDownloadButton button {
-    font-family: 'Inter', 'DM Sans', Arial, sans-serif !important;
-    font-size: 13px;
-    font-weight: 600;
-    border-radius: 22px;
-    border: 1px solid #E8392D;
-    color: #E8392D !important;
-    background: transparent;
-}
-
-.stButton button:hover,
-.stDownloadButton button:hover {
-    background: #E8392D !important;
-    color: #FFFFFF !important;
-}
-
-/* Captions, dataframes and labels */
-div[data-testid="stCaptionContainer"],
-div[data-testid="stCaptionContainer"] *,
-div[data-testid="stWidgetLabel"],
-div[data-testid="stWidgetLabel"] *,
-div[data-testid="stMarkdownContainer"] p,
-div[data-testid="stMarkdownContainer"] li {
-    color: #000000 !important;
-}
-
-div[data-testid="stDataFrame"] {
-    border: 1px solid #E7E0DB;
-}
-
-.stApp input, .stApp textarea {
-    font-family: 'Inter', 'DM Sans', Arial, sans-serif !important;
-    color: #000000 !important;
-}
-
-.stApp input::placeholder,
-.stApp textarea::placeholder {
-    color: #000000 !important;
-    opacity: 0.7;
-}
-
-/* Sunstripe AI chat: readable input, soft borders and warm, friendly message cards. */
-div[data-testid="stChatInput"] {
-    background: #FFFFFF !important;
-    border: 1px solid #E7DCD5 !important;
-    border-radius: 18px !important;
-    box-shadow: 0 10px 28px rgba(25, 20, 35, 0.09) !important;
-    padding: 5px 8px !important;
-    transition: border-color .18s ease, box-shadow .18s ease;
-}
-div[data-testid="stChatInput"]:focus-within {
-    border-color: #E8392D !important;
-    box-shadow: 0 0 0 3px rgba(232, 57, 45, 0.12), 0 10px 28px rgba(25, 20, 35, 0.08) !important;
-}
-div[data-testid="stChatInput"] > div,
-div[data-testid="stChatInput"] [data-baseweb="textarea"] {
-    background: transparent !important;
-    border: 0 !important;
-    box-shadow: none !important;
-}
-div[data-testid="stChatInput"] textarea {
-    background: transparent !important;
-    color: #171923 !important;
-    caret-color: #E8392D !important;
-    font-family: 'Inter', 'DM Sans', Arial, sans-serif !important;
-    font-size: 14px !important;
-    line-height: 1.5 !important;
-}
-div[data-testid="stChatInput"] textarea::placeholder {
-    color: #777681 !important;
-    opacity: 1 !important;
-}
-div[data-testid="stChatInput"] button {
-    background: #E8392D !important;
-    color: #FFFFFF !important;
-    border: 0 !important;
-    border-radius: 12px !important;
-    min-width: 38px !important;
-    min-height: 38px !important;
-    transition: transform .16s ease, background .16s ease;
-}
-div[data-testid="stChatInput"] button:hover {
-    background: #C92C24 !important;
-    transform: translateY(-1px);
-}
-div[data-testid="stChatMessage"] {
-    border: 1px solid #EEE4DE;
-    border-radius: 18px;
-    background: #FFFFFF;
-    padding: 14px 17px;
-    margin: 10px 0;
-    box-shadow: 0 4px 14px rgba(25, 20, 35, 0.035);
-}
-/* Keep all AI response content readable on the white chat card, especially tables. */
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"],
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] p,
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] li,
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] span,
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] strong,
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] em,
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h1,
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h2,
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h3,
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] h4,
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] td,
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] th {
-    color: #171923 !important;
-}
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] table {
-    color: #171923 !important;
-    border-collapse: collapse !important;
-}
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] th {
-    background: #F3F4F6 !important;
-    color: #111827 !important;
-    font-weight: 700 !important;
-}
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] td,
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] th {
-    border-bottom: 1px solid #E5E7EB !important;
-    padding: 8px 10px !important;
-}
-div[data-testid="stChatMessage"] [data-testid="stMarkdownContainer"] a {
-    color: #B42318 !important;
-}
-div[data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-assistant"]) {
-    background: linear-gradient(135deg, #FFFFFF 0%, #FFF9F5 100%);
-    border-color: #F0E4DD;
-}
-div[data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-user"]) {
-    background: #FFF1EB;
-    border-color: #F2D4C9;
-}
-.stButton button {
-    transition: transform .16s ease, box-shadow .16s ease, background .16s ease;
-}
-.stButton button:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 5px 13px rgba(232, 57, 45, 0.12);
-}
-
-hr {
-    border-color: #E7E0DB;
-}
-
-/* Dark sidebar */
-section[data-testid="stSidebar"] {
-    background: #050714;
-    border-right: 1px solid #272936;
-}
-
-section[data-testid="stSidebar"] h1,
-section[data-testid="stSidebar"] h2,
-section[data-testid="stSidebar"] h3,
-section[data-testid="stSidebar"] p,
-section[data-testid="stSidebar"] label,
-section[data-testid="stSidebar"] span,
-section[data-testid="stSidebar"] small,
-section[data-testid="stSidebar"] [data-testid="stCaptionContainer"],
-section[data-testid="stSidebar"] [data-testid="stWidgetLabel"] {
-    color: #FFFFFF !important;
-}
-
-section[data-testid="stSidebar"] hr {
-    border-color: #343542;
-}
-
-section[data-testid="stSidebar"] input {
-    background: #FFFFFF !important;
-    color: #000000 !important;
-}
-
-.footer {
-    text-align: center;
-    color: #000000 !important;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 1px;
-    padding: 10px 0;
-}
-
-/* Sunstripe AI welcome card and starter prompts. */
-.ss-ai-hero {
-    display: flex;
-    align-items: flex-start;
-    gap: 18px;
-    position: relative;
-    overflow: hidden;
-    background: linear-gradient(115deg, #FFF1E9 0%, #FFFAF6 56%, #F6F4FB 100%);
-    border: 1px solid #F0DED5;
-    border-top: 3px solid #E8392D;
-    border-radius: 22px;
-    padding: 22px 24px 20px;
-    margin: 6px 0 14px;
-    box-shadow: 0 10px 30px rgba(42, 28, 34, 0.045);
-}
-.ss-ai-hero::after {
-    content: "";
-    position: absolute;
-    width: 170px;
-    height: 170px;
-    border-radius: 50%;
-    right: -50px;
-    top: -82px;
-    background: rgba(232, 57, 45, 0.065);
-    pointer-events: none;
-}
-.ss-ai-orb {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex: 0 0 48px;
-    width: 48px;
-    height: 48px;
-    border-radius: 16px;
-    color: #FFFFFF !important;
-    font-size: 25px;
-    background: linear-gradient(145deg, #F54C3F 0%, #D52D25 100%);
-    box-shadow: 0 7px 17px rgba(232, 57, 45, 0.22);
-}
-.ss-ai-copy { min-width: 0; flex: 1; }
-.ss-ai-eyebrow {
-    font-size: 10px;
-    font-weight: 800;
-    line-height: 1.4;
-    letter-spacing: 1.55px;
-    color: #D93429 !important;
-    margin: 1px 0 6px;
-}
-.ss-ai-eyebrow span { color: #B9A39A !important; padding: 0 4px; }
-.ss-ai-title {
-    font-size: clamp(21px, 2.2vw, 27px);
-    font-weight: 750;
-    line-height: 1.24;
-    letter-spacing: -0.75px;
-    color: #111526 !important;
-    margin: 0 0 7px;
-}
-.ss-ai-description {
-    max-width: 800px;
-    color: #55515A !important;
-    font-size: 13px;
-    line-height: 1.65;
-}
-.ss-ai-tags { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 13px; }
-.ss-ai-tags span {
-    padding: 5px 10px;
-    border: 1px solid rgba(221, 205, 197, .88);
-    border-radius: 999px;
-    background: rgba(255,255,255,.72);
-    color: #39343A !important;
-    font-size: 11px;
-    font-weight: 600;
-    white-space: nowrap;
-}
-.ss-ai-live {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    flex: 0 0 auto;
-    margin: 2px 0 0 auto;
-    padding: 7px 10px;
-    border: 1px solid #D8E9D9;
-    border-radius: 999px;
-    background: rgba(255,255,255,.75);
-    color: #386846 !important;
-    font-size: 10px;
-    font-weight: 700;
-    white-space: nowrap;
-}
-.ss-ai-live-dot {
-    display: inline-block;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #38A169;
-    box-shadow: 0 0 0 3px rgba(56,161,105,.12);
-}
-
-/* Form controls: always light fields with dark text, whatever Streamlit theme the browser uses. */
-[data-testid="stTextInput"] div[data-baseweb="input"],
-[data-testid="stTextInput"] div[data-baseweb="base-input"],
-[data-testid="stNumberInput"] div[data-baseweb="input"],
-[data-testid="stNumberInput"] div[data-baseweb="base-input"],
-[data-testid="stTextArea"] div[data-baseweb="textarea"],
-[data-testid="stTextArea"] div[data-baseweb="base-input"],
-[data-testid="stDateInput"] div[data-baseweb="input"],
-[data-testid="stSelectbox"] div[data-baseweb="select"] > div,
-[data-testid="stMultiSelect"] div[data-baseweb="select"] > div {
-    background: #FFFFFF !important;
-    border: 1px solid #D8D0C9 !important;
-    border-radius: 10px !important;
-}
-[data-testid="stTextInput"] input,
-[data-testid="stNumberInput"] input,
-[data-testid="stTextArea"] textarea,
-[data-testid="stDateInput"] input,
-[data-testid="stSelectbox"] input,
-[data-testid="stMultiSelect"] input {
-    background: transparent !important;
-    color: #171923 !important;
-    -webkit-text-fill-color: #171923 !important;
-    caret-color: #E8392D !important;
-}
-[data-testid="stTextInput"] input::placeholder,
-[data-testid="stNumberInput"] input::placeholder,
-[data-testid="stTextArea"] textarea::placeholder {
-    color: #8A8490 !important;
-    -webkit-text-fill-color: #8A8490 !important;
-    opacity: 1 !important;
-}
-[data-testid="stTextInput"] div[data-baseweb="input"]:focus-within,
-[data-testid="stNumberInput"] div[data-baseweb="input"]:focus-within,
-[data-testid="stTextArea"] div[data-baseweb="textarea"]:focus-within {
-    border-color: #E8392D !important;
-    box-shadow: 0 0 0 2px rgba(232, 57, 45, 0.15) !important;
-}
-[data-testid="stSelectbox"] div[data-baseweb="select"] span,
-[data-testid="stSelectbox"] div[data-baseweb="select"] div,
-[data-testid="stMultiSelect"] div[data-baseweb="select"] span,
-[data-testid="stSelectbox"] svg,
-[data-testid="stMultiSelect"] svg {
-    color: #171923 !important;
-    fill: #171923 !important;
-}
-[data-testid="stMultiSelect"] span[data-baseweb="tag"] {
-    background: #FDECEA !important;
-    border: 1px solid #F2C3BE !important;
-}
-[data-testid="stMultiSelect"] span[data-baseweb="tag"] span { color: #B42318 !important; }
-[data-testid="stNumberInput"] button {
-    background: #F5F1EE !important;
-    color: #171923 !important;
-    border-color: #D8D0C9 !important;
-}
-[data-baseweb="popover"] ul,
-[data-baseweb="popover"] [role="listbox"],
-[data-baseweb="menu"] {
-    background: #FFFFFF !important;
-}
-[data-baseweb="popover"] [role="option"],
-[data-baseweb="popover"] li,
-[data-baseweb="menu"] [role="option"] {
-    background: #FFFFFF !important;
-    color: #171923 !important;
-}
-[data-baseweb="popover"] [role="option"]:hover,
-[data-baseweb="popover"] [aria-selected="true"] {
-    background: #FDECEA !important;
-}
-[data-testid="stFileUploader"] section,
-[data-testid="stFileUploaderDropzone"] {
-    background: #FFFFFF !important;
-    border: 1px dashed #CFC5BD !important;
-}
-[data-testid="stFileUploader"] section *,
-[data-testid="stFileUploaderDropzone"] * {
-    color: #343039 !important;
-}
-[data-testid="stExpander"] details,
-[data-testid="stExpander"] summary {
-    background: #FFFFFF !important;
-    color: #171923 !important;
-}
-[data-testid="stExpander"] summary * { color: #171923 !important; }
-div[data-testid="stRadio"] label p,
-div[data-testid="stCheckbox"] label p { color: #171923; }
-
-/* Broad override so no theme (light or dark) can draw dark input fields. */
-.stApp [data-baseweb="input"],
-.stApp [data-baseweb="base-input"],
-.stApp [data-baseweb="textarea"],
-.stApp [data-baseweb="select"] > div,
-.stApp [data-testid="stTextInputRootElement"],
-.stApp [data-testid="stNumberInputContainer"],
-.stApp [data-testid="stNumberInput"] > div > div,
-.stApp input:not([type="radio"]):not([type="checkbox"]),
-.stApp textarea {
-    background-color: #FFFFFF !important;
-    color: #171923 !important;
-    -webkit-text-fill-color: #171923 !important;
-}
-.stApp [data-baseweb="input"],
-.stApp [data-baseweb="textarea"],
-.stApp [data-baseweb="select"] > div {
-    border: 1px solid #D8D0C9 !important;
-    border-radius: 10px !important;
-}
-.stApp [data-baseweb="select"] *,
-.stApp [data-baseweb="input"] *:not(button):not(button *) {
-    color: #171923 !important;
-    -webkit-text-fill-color: #171923 !important;
-}
-.stApp input::placeholder, .stApp textarea::placeholder {
-    color: #8A8490 !important;
-    -webkit-text-fill-color: #8A8490 !important;
-}
-/* Radio buttons: light circle when unselected, red when selected. */
-.stApp [data-baseweb="radio"] > div:first-child {
-    background-color: #FFFFFF !important;
-    border: 2px solid #BDB4AD !important;
-}
-.stApp [data-baseweb="radio"]:has(input:checked) > div:first-child {
-    background-color: #FFFFFF !important;
-    border: 5px solid #E8392D !important;
-}
-.stApp [data-baseweb="checkbox"] > span:first-child {
-    background-color: #FFFFFF !important;
-    border-color: #BDB4AD !important;
-}
-.stApp [data-baseweb="checkbox"]:has(input:checked) > span:first-child {
-    background-color: #E8392D !important;
-    border-color: #E8392D !important;
-}
-
-/* Alerts: light Sunstripe cards instead of dark theme boxes. */
-.stApp [data-testid="stAlert"],
-.stApp [data-testid="stAlertContainer"],
-.stApp [data-baseweb="notification"] {
-    background: #F5F7FB !important;
-    border: 1px solid #DCE3EE !important;
-    border-left: 4px solid #2F6FB5 !important;
-    border-radius: 12px !important;
-    color: #171923 !important;
-}
-.stApp [data-testid="stAlert"] *, .stApp [data-testid="stAlertContainer"] *,
-.stApp [data-baseweb="notification"] * { color: #171923 !important; }
-.stApp [data-testid="stAlertContainer"]:has([data-testid="stAlertContentWarning"]),
-.stApp [data-baseweb="notification"]:has([data-testid="stAlertContentWarning"]) {
-    background: #FFF8EC !important; border-color: #F3DDB3 !important; border-left-color: #D99A2B !important;
-}
-.stApp [data-testid="stAlertContainer"]:has([data-testid="stAlertContentError"]),
-.stApp [data-baseweb="notification"]:has([data-testid="stAlertContentError"]) {
-    background: #FDF0EE !important; border-color: #F2C9C3 !important; border-left-color: #E8392D !important;
-}
-.stApp [data-testid="stAlertContainer"]:has([data-testid="stAlertContentSuccess"]),
-.stApp [data-baseweb="notification"]:has([data-testid="stAlertContentSuccess"]) {
-    background: #EFF8F1 !important; border-color: #CFE7D5 !important; border-left-color: #38A169 !important;
-}
-/* Every button style (secondary, link, uploader, download) on light backgrounds. */
-.stApp button[kind="secondary"], .stApp [data-testid="stBaseButton-secondary"],
-.stApp [data-testid="stLinkButton"] a, .stApp [data-testid="stFileUploader"] button,
-.stApp [data-testid="stDownloadButton"] button {
-    background: #FFFFFF !important;
-    color: #E8392D !important;
-    border: 1px solid #E8392D !important;
-    border-radius: 22px !important;
-}
-.stApp button[kind="secondary"] *, .stApp [data-testid="stBaseButton-secondary"] *,
-.stApp [data-testid="stLinkButton"] a *, .stApp [data-testid="stFileUploader"] button *,
-.stApp [data-testid="stDownloadButton"] button * { color: #E8392D !important; }
-.stApp button[kind="primary"], .stApp [data-testid="stBaseButton-primary"] {
-    background: #E8392D !important; color: #FFFFFF !important; border: 1px solid #E8392D !important; border-radius: 22px !important;
-}
-.stApp button[kind="primary"] * , .stApp [data-testid="stBaseButton-primary"] * { color: #FFFFFF !important; }
-.stApp button[kind="secondary"]:hover, .stApp [data-testid="stLinkButton"] a:hover,
-.stApp [data-testid="stFileUploader"] button:hover, .stApp [data-testid="stDownloadButton"] button:hover {
-    background: #E8392D !important; color: #FFFFFF !important;
-}
-.stApp button[kind="secondary"]:hover *, .stApp [data-testid="stLinkButton"] a:hover *,
-.stApp [data-testid="stFileUploader"] button:hover *, .stApp [data-testid="stDownloadButton"] button:hover * { color: #FFFFFF !important; }
-.stApp [data-testid="stFileUploaderDropzoneInstructions"] * { color: #55515A !important; }
-/* Headings stay dark on the ivory page whatever the theme. */
-[data-testid="stMain"] h1, [data-testid="stMain"] h2, [data-testid="stMain"] h3,
-[data-testid="stMain"] h4, [data-testid="stMain"] h5,
-section.main h1, section.main h2, section.main h3, section.main h4 { color: #111526 !important; }
-.stApp [data-testid="stMain"] [data-testid="stCaptionContainer"] * { color: #55515A !important; }
-.stApp [data-testid="stDataFrame"] { background: #FFFFFF; }
-
-/* Select boxes: keep the arrow area light too. */
-.stApp [data-baseweb="select"] > div > div,
-.stApp [data-baseweb="select"] > div > div > div { background-color: transparent !important; }
-.stApp [data-baseweb="select"] svg { fill: #55515A !important; color: #55515A !important; }
-
-.signal-hero-wrap { text-align: center; margin: 0 0 10px; }
-.signal-hero-wrap .eyebrow, .signal-hero-wrap .hero, .signal-hero-wrap .subtitle { text-align: center !important; }
-/* ---------- Secondary right-hand panel: hero, AI copilot, technology filter, register KPIs ---------- */
-@media (min-width: 1200px) {
-    .block-container { padding-right: calc(1rem + 360px) !important; }
-    .st-key-signal_header {
-        width: calc(100% + 2rem + 360px) !important;
-        margin-right: calc(-1rem - 360px) !important;
-    }
-    .st-key-signal_side_panel {
-        position: fixed !important;
-        top: 150px;
-        right: 18px;
-        width: 340px !important;
-        max-height: calc(100vh - 168px);
-        overflow-y: auto;
-        overflow-x: hidden;
-        z-index: 90;
-        background: #FFFFFF;
-        border: 1px solid #E7E0DB;
-        border-radius: 14px;
-        padding: 12px 12px 6px !important;
-        box-shadow: 0 6px 24px rgba(5, 7, 20, 0.08);
-        gap: 0.45rem !important;
-    }
-}
-.st-key-signal_side_panel .eyebrow { font-size: 9.5px !important; margin: 0 0 2px !important; letter-spacing: 1.2px; }
-.st-key-signal_side_panel .hero { font-size: 20px !important; letter-spacing: -0.3px !important; line-height: 1.15 !important; margin: 0 !important; }
-.st-key-signal_side_panel .subtitle { font-size: 11.5px !important; margin: 3px 0 4px !important; }
-.st-key-signal_side_panel .ss-ai-hero { padding: 10px 11px !important; gap: 9px !important; border-radius: 12px !important; margin: 4px 0 !important; }
-.st-key-signal_side_panel .ss-ai-orb { width: 30px !important; height: 30px !important; min-width: 30px !important; font-size: 15px !important; border-radius: 9px !important; }
-.st-key-signal_side_panel .ss-ai-eyebrow { font-size: 8.5px !important; }
-.st-key-signal_side_panel .ss-ai-title { font-size: 14px !important; line-height: 1.2 !important; }
-.st-key-signal_side_panel .ss-ai-description { font-size: 11px !important; line-height: 1.35 !important; }
-.st-key-signal_side_panel .ss-ai-tags span { font-size: 9.5px !important; padding: 2px 6px !important; }
-.st-key-signal_side_panel .ss-ai-live { display: none !important; }
-.st-key-signal_side_panel .stButton button { font-size: 11px !important; min-height: 30px !important; padding: 3px 6px !important; }
-.st-key-signal_side_panel .stButton button p { font-size: 11px !important; }
-.st-key-signal_side_panel .stButton button, .st-key-signal_side_panel .stButton button p { white-space: normal !important; overflow: visible !important; text-overflow: clip !important; line-height: 1.2 !important; }
-.st-key-signal_side_panel [data-testid="stChatMessage"] { padding: 6px 8px !important; }
-.st-key-signal_side_panel [data-testid="stChatMessage"] p,
-.st-key-signal_side_panel [data-testid="stChatMessage"] li { font-size: 12px !important; line-height: 1.4 !important; }
-.st-key-signal_side_panel [data-testid="stChatInput"] textarea { font-size: 12px !important; }
-.st-key-signal_side_panel .section-title { font-size: 13px !important; margin: 6px 0 0 !important; }
-.st-key-signal_side_panel div[data-testid="stRadio"] label p { font-size: 11.5px !important; }
-.st-key-signal_side_panel .kpi-card { padding: 8px 10px !important; min-height: 0 !important; }
-.st-key-signal_side_panel .kpi-value { font-size: 16px !important; }
-.st-key-signal_side_panel .kpi-label { font-size: 10px !important; }
-.st-key-signal_side_panel .pill { font-size: 10px !important; padding: 3px 8px !important; }
-.st-key-signal_side_panel [data-testid="stCaptionContainer"] p { font-size: 10.5px !important; }
-
-/* SIGNAL navigation styles are scoped to .st-key-signal_header above so other radio widgets remain unchanged. */
-
-@media (max-width: 768px) {
-    .brand { font-size: 22px; }
-    .st-key-signal_header { padding: 20px 12px 9px !important; }
-    .st-key-signal_header div[data-testid="stRadio"] div[role="radiogroup"] { gap: 7px !important; }
-    .st-key-signal_header div[data-testid="stRadio"] div[role="radiogroup"] label { min-width: 26px !important; padding: 7px 8px !important; }
-    .st-key-signal_header div[data-testid="stRadio"] div[role="radiogroup"] label p,
-    .st-key-signal_header div[data-testid="stRadio"] div[role="radiogroup"] label span { font-size: 14px !important; }
-    .hero { font-size: 32px; letter-spacing: -0.7px; }
-    .subtitle { font-size: 14px; }
-    .ss-ai-hero { padding: 17px 15px; gap: 12px; border-radius: 18px; }
-    .ss-ai-orb { flex-basis: 40px; width: 40px; height: 40px; border-radius: 13px; }
-    .ss-ai-live { display: none; }
-    .ss-ai-title { font-size: 21px; }
-    .ss-ai-description { font-size: 12px; }
-    .ss-ai-tags { gap: 5px; }
-    .ss-ai-tags span { font-size: 10px; padding: 4px 8px; }
-}
-</style>
-""", unsafe_allow_html=True)
-
-
-# ============================================================
-# PLOTLY THEME
-# ============================================================
-
-def style_chart(fig):
-    fig.update_layout(
-        template="plotly_white",
-        font=dict(family=FONT, size=13, color=BLACK),
-        title=dict(
-            font=dict(family=FONT, size=16, color=BLACK),
-            x=0,
-            xanchor="left",
-        ),
-        legend=dict(
-            font=dict(family=FONT, size=12, color=BLACK),
-            title=dict(font=dict(family=FONT, size=12, color=BLACK)),
-            bgcolor="rgba(251,249,247,0)",
-        ),
-        paper_bgcolor=BG,
-        plot_bgcolor=BG,
-        margin=dict(t=65, b=40, l=45, r=25),
-        hoverlabel=dict(
-            bgcolor=WHITE,
-            font=dict(family=FONT, size=12, color=BLACK),
-            bordercolor=LINE,
-        ),
-    )
-
-    fig.update_xaxes(
-        title_font=dict(family=FONT, size=12, color=BLACK),
-        tickfont=dict(family=FONT, size=12, color=BLACK),
-        automargin=True,
-        showline=True,
-        linecolor=LINE,
-        showgrid=False,
-        zeroline=False,
-    )
-
-    fig.update_yaxes(
-        title_font=dict(family=FONT, size=12, color=BLACK),
-        tickfont=dict(family=FONT, size=12, color=BLACK),
-        automargin=True,
-        showgrid=True,
-        gridcolor=LINE,
-        zeroline=False,
-    )
-
-    return fig
-
-
-# ============================================================
-# COLUMN NORMALIZATION
-# ============================================================
-
-def column_key(value):
-    return re.sub(r"[^a-z0-9]+", "", str(value).lower())
-
-
-def check_upload_size(upload):
-    if upload is not None and upload.size > MAX_UPLOAD_MB * 1024 * 1024:
-        raise ValueError(f"Upload must be smaller than {MAX_UPLOAD_MB} MB.")
-
-
-# ============================================================
-# STANDARDIZE ASSET DATA
-# This function is used by ALL data sources.
-# It always creates technology_display.
-# ============================================================
-
-def standardize_assets(
-    data,
-    source_name="User dataset",
-    source_url="",
-):
-    df = data.copy()
-
-    # Preserve input field names while cleaning whitespace.
-    df.columns = [
-        str(c).strip().replace("\n", " ")
-        for c in df.columns
-    ]
-
-    lookup = {}
-    for col in df.columns:
-        lookup.setdefault(column_key(col), col)
-
-    def find_column(candidates):
-        for candidate in candidates:
-            found = lookup.get(column_key(candidate))
-            if found is not None:
-                return found
-        return None
-
-    aliases = {
-        "plant_name": [
-            "plant name", "plant_name", "project name",
-            "project_name", "facility name", "facility_name", "name",
-        ],
-        "state": [
-            "plant state", "state", "state name",
-            "plant state abbreviation",
-        ],
-        "county": ["county", "plant county", "county name"],
-        "plant_code": ["plant code", "plant id", "plant_id"],
-        "generator_id": ["generator id", "generator"],
-        "entity_name": [
-            "entity name", "utility name", "operator", "owner",
-        ],
-        "entity_id": ["entity id", "utility id"],
-        "producer_type": ["plant producer type", "producer type"],
-        "technology_group": [
-            "technology group", "technology_group", "technology",
-            "technology type", "energy type", "fuel type",
-        ],
-        "technology_display": ["technology_display", "technology display"],
-        "energy_source_code": ["energy source code", "energy source"],
-        "prime_mover_code": ["prime mover code", "prime mover"],
-        "nameplate_capacity_mw": [
-            "nameplate capacity (mw)", "nameplate capacity mw",
-            "nameplate_capacity_mw", "capacity (mw)", "capacity_mw",
-            "nameplate mw", "mw",
-        ],
-        "net_summer_capacity_mw": [
-            "net summer capacity (mw)", "net summer capacity mw",
-        ],
-        "energy_capacity_mwh": [
-            "energy capacity mwh", "energy_capacity_mwh",
-            "storage capacity mwh", "nameplate energy capacity mwh",
-            "nameplate_energy_capacity_mwh",
-        ],
-        "status": [
-            "status", "operating status", "lifecycle status",
-            "lifecycle group", "lifecycle_group", "project status",
-        ],
-        "operating_year": ["operating year"],
-        "operating_month": ["operating month"],
-        "planned_operating_year": ["planned operating year", "planned year"],
-        "planned_operating_month": ["planned operating month", "planned month"],
-        "latitude": [
-            "plant latitude", "latitude", "plant_latitude", "lat",
-        ],
-        "longitude": [
-            "plant longitude", "longitude", "plant_longitude", "lon", "lng",
-        ],
-    }
-
-    # Save a supplied preclassified technology field before rebuilding it.
-    supplied_technology_display = None
-    display_col = find_column(["technology_display", "technology display"])
-
-    if display_col is not None:
-        supplied_technology_display = df[display_col].copy()
-
-    # Build the standard fields. Never rely on a column already being present.
-    for standard, candidates in aliases.items():
-        if standard == "technology_display":
+# Sources the client asked for that are behind logins/paywalls; listed in the UI for transparency.
+UNSUPPORTED_DIRECT = {
+    "TendersOnTime": "Subscription aggregator - no open feed; tenders tracked via public mentions.",
+    "TendersInfo": "Subscription aggregator - no open feed; tenders tracked via public mentions.",
+    "Industrial Info Resources (IIR)": "Paid database - connect via their API/licence to add as a source.",
+    "SECI portal / NTPC e-tender": "No RSS; tracked via news mentions. Add an official scraper in core/sources.py if licensed.",
+}
+
+# ======================================================================
+# core/classify.py
+# ======================================================================
+# Tagging: sector, item type (RFP / regulation / deal / project / news), country, region, capacity.
+import re
+
+# ---------------------------------------------------------------- sectors
+SECTOR_PATTERNS = {
+    "Solar": r"\bsolar\b|photovoltaic|\bpv\b|agrivoltaic|\bmodules?\b|\bwafers?\b|perovskite|\brooftop\b|\bheterojunction\b|\btopcon\b|\bpolysilicon\b",
+    "BESS": r"\bbattery\b|\bbatteries\b|\bbess\b|energy storage|\bstorage\b|\bmwh\b|\bgwh\b|\blfp\b|lithium|sodium[- ]ion|flow battery|long[- ]duration",
+    "Wind": r"\bwind\b|turbines?\b|offshore wind|onshore wind|\bnacelles?\b|\bblades?\b|\bwindfarm",
+    "Data Center": r"data ?cent(er|re)s?\b|datacent(er|re)|hyperscal|large[- ]loads?\b|colocation|\bai campus|\bgpu\b|compute campus|\bai factory",
+    "Grid": r"transmission|interconnection|\bgrid\b|substation|\bhvdc\b|\bdiscoms?\b|\butility-scale\b|capacity market",
+    "Hydrogen": r"hydrogen|electroly[sz]er",
+}
+SECTOR_RE = {k: re.compile(v, re.I) for k, v in SECTOR_PATTERNS.items()}
+CORE_SECTORS = ["Solar", "BESS", "Wind", "Data Center"]
+
+# ---------------------------------------------------------------- item types (priority order)
+TYPE_PATTERNS = [
+    ("RFP / Tender", r"\brfps?\b|\brfqs?\b|\brfs\b|request for (proposals?|selection|qualification|information)|\btenders?\b|\btendered\b|"
+                     r"\bbids?\b|\bbidding\b|\bbidders?\b|\bauctions?\b|\beoi\b|expression of interest|\bnit\b|solicitation|"
+                     r"\bprocurement\b|invites? (bids|proposals|offers)|all-source|\bpre-bid\b|\bL1\b|lowest tariff|winning bid|reverse auction"),
+    ("Policy & Regulation", r"regulat|\bferc\b|\bcerc\b|\bserc\b|\bmnre\b|\bpuc\b|\bpsc\b|\bofgem\b|commission (approves|orders|rules)|"
+                            r"\bpolic(y|ies)\b|\brules?\b|ministry|legislat|\bbill\b|\bact\b|tax credit|\bira\b|\bitc\b|\bptc\b|net metering|"
+                            r"\balmm\b|guidelines|mandate|consultation|tariff order|\bdocket\b|\bsenate\b|\bcongress\b|executive order|\btariffs?\b|\bduty\b"),
+    ("Deals & Finance", r"acqui|merger|\bm&a\b|financ|\bfunding\b|raises|\binvest|\bipo\b|\bppa\b|power purchase agreement|offtake|\bstake\b|\bdebt\b|\bloan\b|\bbond\b|\bsells?\b|\bbuys?\b|\bdeals?\b|\bcontracts?\b|\bsigns?\b|\bjoint venture\b|\bpartnership\b"),
+    ("Projects", r"\bcommission(s|ed|ing)\b|construction|groundbreak|breaks ground|energi[sz]ed|\bcod\b|operational|approv|\bpermit|online|switched on|completes?|installs?"),
+]
+TYPE_RE = [(k, re.compile(v, re.I)) for k, v in TYPE_PATTERNS]
+
+# ---------------------------------------------------------------- geography
+# country -> (region, aliases)
+COUNTRIES = {
+    "United States": ("North America", ["united states", "u.s.", "us ", "usa", "america", "ferc", "ercot", "caiso", "pjm", "miso", "nyiso", "spp", "iso-ne", "doe "]),
+    "Canada": ("North America", ["canada", "canadian", "ontario", "alberta", "quebec", "british columbia"]),
+    "Mexico": ("Latin America", ["mexico", "mexican"]),
+    "Brazil": ("Latin America", ["brazil", "brazilian"]),
+    "Chile": ("Latin America", ["chile", "chilean"]),
+    "Argentina": ("Latin America", ["argentina"]),
+    "Colombia": ("Latin America", ["colombia"]),
+    "Peru": ("Latin America", ["peru"]),
+    "United Kingdom": ("Europe", ["united kingdom", "u.k.", " uk ", "britain", "british", "england", "scotland", "scottish", "wales", "ofgem", "neso"]),
+    "Ireland": ("Europe", ["ireland", "irish"]),
+    "Germany": ("Europe", ["germany", "german"]),
+    "France": ("Europe", ["france", "french"]),
+    "Spain": ("Europe", ["spain", "spanish"]),
+    "Portugal": ("Europe", ["portugal", "portuguese"]),
+    "Italy": ("Europe", ["italy", "italian"]),
+    "Netherlands": ("Europe", ["netherlands", "dutch"]),
+    "Belgium": ("Europe", ["belgium", "belgian"]),
+    "Poland": ("Europe", ["poland", "polish"]),
+    "Denmark": ("Europe", ["denmark", "danish"]),
+    "Sweden": ("Europe", ["sweden", "swedish"]),
+    "Norway": ("Europe", ["norway", "norwegian"]),
+    "Finland": ("Europe", ["finland", "finnish"]),
+    "Greece": ("Europe", ["greece", "greek"]),
+    "Romania": ("Europe", ["romania"]),
+    "Bulgaria": ("Europe", ["bulgaria"]),
+    "Hungary": ("Europe", ["hungary"]),
+    "Austria": ("Europe", ["austria"]),
+    "Switzerland": ("Europe", ["switzerland", "swiss"]),
+    "Ukraine": ("Europe", ["ukraine"]),
+    "Turkey": ("Europe", ["turkey", "türkiye", "turkiye", "turkish"]),
+    "India": ("South Asia", ["india", "indian", "seci", "ntpc", "nhpc", "sjvn", "mnre", "cerc", "discom", "rajasthan", "gujarat",
+                             "maharashtra", "karnataka", "tamil nadu", "andhra pradesh", "telangana", "madhya pradesh",
+                             "uttar pradesh", "punjab", "odisha", "kerala", "haryana", "bihar", "guvnl", "msedcl", "adani", "tata power", "rupee", "crore"]),
+    "Pakistan": ("South Asia", ["pakistan"]),
+    "Bangladesh": ("South Asia", ["bangladesh"]),
+    "Sri Lanka": ("South Asia", ["sri lanka"]),
+    "China": ("East Asia", ["china", "chinese", "beijing", "shanghai", "inner mongolia", "xinjiang"]),
+    "Japan": ("East Asia", ["japan", "japanese"]),
+    "South Korea": ("East Asia", ["south korea", "korea", "korean"]),
+    "Taiwan": ("East Asia", ["taiwan"]),
+    "Philippines": ("Southeast Asia", ["philippines", "philippine"]),
+    "Vietnam": ("Southeast Asia", ["vietnam"]),
+    "Indonesia": ("Southeast Asia", ["indonesia"]),
+    "Malaysia": ("Southeast Asia", ["malaysia", "johor"]),
+    "Singapore": ("Southeast Asia", ["singapore"]),
+    "Thailand": ("Southeast Asia", ["thailand", "thai"]),
+    "Australia": ("Oceania", ["australia", "australian", "nsw", "new south wales", "victoria", "queensland", "aemo", "capacity investment scheme"]),
+    "New Zealand": ("Oceania", ["new zealand"]),
+    "Saudi Arabia": ("Middle East", ["saudi"]),
+    "United Arab Emirates": ("Middle East", ["uae", "emirates", "abu dhabi", "dubai", "masdar"]),
+    "Oman": ("Middle East", ["oman"]),
+    "Qatar": ("Middle East", ["qatar"]),
+    "Israel": ("Middle East", ["israel"]),
+    "Jordan": ("Middle East", ["jordan"]),
+    "Egypt": ("Africa", ["egypt"]),
+    "Morocco": ("Africa", ["morocco"]),
+    "South Africa": ("Africa", ["south africa", "reippp", "eskom"]),
+    "Nigeria": ("Africa", ["nigeria"]),
+    "Kenya": ("Africa", ["kenya"]),
+    "Uzbekistan": ("Central Asia", ["uzbekistan"]),
+    "Kazakhstan": ("Central Asia", ["kazakhstan"]),
+}
+US_STATES = ["alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut", "delaware", "florida",
+             "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa", "kansas", "kentucky", "louisiana", "maine",
+             "maryland", "massachusetts", "michigan", "minnesota", "mississippi", "missouri", "montana", "nebraska",
+             "nevada", "new hampshire", "new jersey", "new mexico", "new york", "north carolina", "north dakota", "ohio",
+             "oklahoma", "oregon", "pennsylvania", "rhode island", "south carolina", "south dakota", "tennessee", "texas",
+             "utah", "vermont", "virginia", "washington state", "west virginia", "wisconsin", "wyoming"]
+COUNTRIES["United States"][1].extend(US_STATES)
+
+_ALIAS_RE = {
+    c: re.compile(r"(?<![a-z])(" + "|".join(re.escape(a.strip()) for a in aliases) + r")(?![a-z])", re.I)
+    for c, (_, aliases) in COUNTRIES.items()
+}
+# "us"/"uk" need case-sensitive handling to avoid matching the pronoun "us"
+_US_UPPER = re.compile(r"\bU\.?S\.?\b(?!\$)")
+_UK_UPPER = re.compile(r"\bUK\b")
+REGION_OF = {c: r for c, (r, _) in COUNTRIES.items()}
+ISO2 = {
+    "United States": "US", "Canada": "CA", "Mexico": "MX", "Brazil": "BR", "Chile": "CL", "Argentina": "AR",
+    "Colombia": "CO", "Peru": "PE", "United Kingdom": "GB", "Ireland": "IE", "Germany": "DE", "France": "FR",
+    "Spain": "ES", "Portugal": "PT", "Italy": "IT", "Netherlands": "NL", "Belgium": "BE", "Poland": "PL",
+    "Denmark": "DK", "Sweden": "SE", "Norway": "NO", "Finland": "FI", "Greece": "GR", "Romania": "RO",
+    "Bulgaria": "BG", "Hungary": "HU", "Austria": "AT", "Switzerland": "CH", "Ukraine": "UA", "Turkey": "TR",
+    "India": "IN", "Pakistan": "PK", "Bangladesh": "BD", "Sri Lanka": "LK", "China": "CN", "Japan": "JP",
+    "South Korea": "KR", "Taiwan": "TW", "Philippines": "PH", "Vietnam": "VN", "Indonesia": "ID", "Malaysia": "MY",
+    "Singapore": "SG", "Thailand": "TH", "Australia": "AU", "New Zealand": "NZ", "Saudi Arabia": "SA",
+    "United Arab Emirates": "AE", "Oman": "OM", "Qatar": "QA", "Israel": "IL", "Jordan": "JO", "Egypt": "EG",
+    "Morocco": "MA", "South Africa": "ZA", "Nigeria": "NG", "Kenya": "KE", "Uzbekistan": "UZ", "Kazakhstan": "KZ",
+}
+
+
+def flag(country: str) -> str:
+    code = ISO2.get(country)
+    return "".join(chr(0x1F1E6 + ord(ch) - 65) for ch in code) if code else "🌐"
+
+# ---------------------------------------------------------------- capacity
+CAP_RE = re.compile(r"(\d{1,3}(?:[,\.]\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)\s?(GWh|MWh|kWh|GW|MW|kW)\b", re.I)
+_UNIT_MW = {"gw": 1000, "mw": 1, "kw": 0.001, "gwh": 1000, "mwh": 1, "kwh": 0.001}
+
+
+def detect_sectors(text: str, focus=None):
+    tags = [s for s, rx in SECTOR_RE.items() if rx.search(text)]
+    if "Grid" in tags and any(t in tags for t in CORE_SECTORS):
+        tags.remove("Grid")          # "grid connection" is context, not a technology, when a core tech is named
+    if not tags and focus:
+        tags = list(focus)
+    return tags or ["General"]
+
+
+def detect_type(text: str, source_kind: str = "media"):
+    for name, rx in TYPE_RE:
+        if rx.search(text):
+            return name
+    if source_kind == "tender":
+        return "RFP / Tender"
+    if source_kind == "regulation":
+        return "Policy & Regulation"
+    return "News"
+
+
+def detect_countries(text: str, home=None):
+    found = []
+    for c, rx in _ALIAS_RE.items():
+        if c in ("United States", "United Kingdom"):
             continue
-
-        original = find_column(candidates)
-
-        if standard not in df.columns and original is not None:
-            df[standard] = df[original]
-
-    defaults = {
-        "plant_name": "Unnamed asset",
-        "state": "Unknown",
-        "county": "Unknown",
-        "plant_code": None,
-        "generator_id": None,
-        "entity_name": "Not reported",
-        "entity_id": None,
-        "producer_type": "Not reported",
-        "technology_group": "Unknown",
-        "energy_source_code": "",
-        "prime_mover_code": "",
-        "nameplate_capacity_mw": None,
-        "net_summer_capacity_mw": None,
-        "energy_capacity_mwh": None,
-        "status": "Not reported",
-        "operating_year": None,
-        "operating_month": None,
-        "planned_operating_year": None,
-        "planned_operating_month": None,
-        "latitude": None,
-        "longitude": None,
-    }
-
-    for col, default in defaults.items():
-        if col not in df.columns:
-            df[col] = default
-
-    numeric_columns = [
-        "nameplate_capacity_mw",
-        "net_summer_capacity_mw",
-        "energy_capacity_mwh",
-        "latitude",
-        "longitude",
-        "operating_year",
-        "operating_month",
-        "planned_operating_year",
-        "planned_operating_month",
-    ]
-
-    for col in numeric_columns:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-
-    for col in [
-        "plant_name",
-        "state",
-        "county",
-        "entity_name",
-        "technology_group",
-        "status",
-    ]:
-        df[col] = df[col].fillna("Unknown").astype(str).str.strip()
-
-    # Technology classification using the reported technology, fuel code,
-    # prime mover and any supplied preclassified technology.
-    technology = df["technology_group"].fillna("").astype(str).str.lower()
-    energy = df["energy_source_code"].fillna("").astype(str).str.lower()
-    mover = df["prime_mover_code"].fillna("").astype(str).str.lower()
-
-    is_bess = (
-        technology.str.contains(r"battery|storage|bess", regex=True)
-        | mover.str.fullmatch("ba", na=False)
-        | energy.str.fullmatch("mwh", na=False)
-    )
-
-    is_wind = (
-        technology.str.contains("wind", na=False)
-        | energy.str.fullmatch("wnd", na=False)
-        | energy.str.fullmatch("wds", na=False)
-    )
-
-    is_solar = (
-        technology.str.contains(
-            r"solar|photovoltaic|concentrat|solar pv",
-            regex=True,
-        )
-        | energy.str.fullmatch("sun", na=False)
-        | mover.str.fullmatch("pv", na=False)
-    )
-
-    # IMPORTANT: technology_display is ALWAYS explicitly created here.
-    df["technology_display"] = "Other"
-    df.loc[is_solar, "technology_display"] = "Solar"
-    df.loc[is_wind, "technology_display"] = "Wind"
-    df.loc[is_bess, "technology_display"] = "BESS"
-
-    # Preserve recognized labels supplied by the source.
-    if supplied_technology_display is not None:
-        supplied = (
-            supplied_technology_display
-            .reindex(df.index)
-            .fillna("")
-            .astype(str)
-            .str.strip()
-            .str.lower()
-        )
-
-        supplied_mapping = {
-            "solar": "Solar",
-            "pv": "Solar",
-            "wind": "Wind",
-            "bess": "BESS",
-            "battery": "BESS",
-            "battery storage": "BESS",
-            "storage": "BESS",
-            "other": "Other",
-        }
-
-        mapped = supplied.map(supplied_mapping)
-        valid = mapped.notna()
-        df.loc[valid, "technology_display"] = mapped[valid]
-
-    # Assign provenance.
-    df["source_dataset"] = source_name
-    df["source_url"] = source_url or ""
-
-    df = df.reset_index(drop=True)
-
-    # Stable within this loaded dataset; unique even for repeated plant IDs.
-    plant = df["plant_code"].fillna("").astype(str)
-    generator = df["generator_id"].fillna("").astype(str)
-
-    df["record_id"] = [
-        f"{plant.iloc[i]}-{generator.iloc[i]}-{i}"
-        for i in range(len(df))
-    ]
-
-    return df
+        if rx.search(text):
+            found.append(c)
+    us_aliases = [a for a in COUNTRIES["United States"][1] if a.strip() not in ("us", "u.s.")]
+    if _US_UPPER.search(text) or re.search(r"(?<![a-z])(" + "|".join(map(re.escape, (a.strip() for a in us_aliases))) + r")(?![a-z])", text, re.I):
+        found.append("United States")
+    uk_aliases = [a.strip() for a in COUNTRIES["United Kingdom"][1] if a.strip() not in ("uk", "u.k.")]
+    if _UK_UPPER.search(text) or re.search(r"(?<![a-z])(" + "|".join(map(re.escape, uk_aliases)) + r")(?![a-z])", text, re.I):
+        found.append("United Kingdom")
+    # "Georgia" the country vs the US state: treat as US
+    if not found and home:
+        found = [home]
+    return found or ["Global"]
 
 
-# ============================================================
-# CSV / EXCEL INPUT
-# ============================================================
-
-@st.cache_data
-def load_repository_csv():
-    # Look beside app.py first, so the app works even when app.py sits in a
-    # subfolder of the repository; fall back to the working directory.
-    csv_path = Path(__file__).resolve().parent / "renewable_asset_register.csv"
-    if not csv_path.exists():
-        csv_path = Path("renewable_asset_register.csv")
-    raw = pd.read_csv(csv_path)
-
-    # FIX: repository CSV must go through the same standardizer
-    # as uploads and the EIA data before filtering.
-    return standardize_assets(
-        raw,
-        source_name="Repository CSV",
-    )
-
-
-def load_uploaded_file(upload):
-    check_upload_size(upload)
-    filename = upload.name.lower()
-
-    if filename.endswith(".csv"):
-        raw = pd.read_csv(upload)
-    elif filename.endswith(".xlsx"):
-        raw = pd.read_excel(upload, engine="openpyxl")
-    elif filename.endswith(".xls"):
-        raw = pd.read_excel(upload, engine="xlrd")
-    else:
-        raise ValueError("Please upload a CSV, XLSX or XLS file.")
-
-    return standardize_assets(
-        raw,
-        source_name=f"Uploaded: {upload.name}",
-    )
-
-
-# ============================================================
-# OPTIONAL EIA DOWNLOAD
-# Only runs when the user explicitly selects EIA live inventory.
-# ============================================================
-
-def detect_workbook_engine(content):
-    if content.startswith(b"PK"):
-        return "openpyxl"
-
-    if content.startswith(bytes.fromhex("D0CF11E0A1B11AE1")):
-        return "xlrd"
-
-    return None
-
-
-@st.cache_data(ttl=24 * 60 * 60, show_spinner=False)
-def download_eia_inventory():
-    headers = {
-        "User-Agent": "Mozilla/5.0 SunstripeLocationIntelligence/1.0",
-        "Accept": "*/*",
-        "Referer": EIA_PAGE,
-    }
-
-    page_response = requests.get(
-        EIA_PAGE,
-        headers=headers,
-        timeout=20,
-    )
-    page_response.raise_for_status()
-
-    hrefs = re.findall(
-        r"""href\s*=\s*["']([^"']+\.(?:xlsx|xls|zip)(?:\?[^"']*)?)["']""",
-        page_response.text,
-        flags=re.IGNORECASE,
-    )
-
-    candidates = []
-
-    for href in hrefs:
-        url = urljoin(EIA_PAGE, href)
-
-        if (
-            any(ext in url.lower() for ext in [".xlsx", ".xls", ".zip"])
-            and url not in candidates
-        ):
-            candidates.append(url)
-
-    if not candidates:
-        raise RuntimeError(
-            "No Excel or ZIP workbook links were detected on the EIA page."
-        )
-
-    errors = []
-
-    for url in candidates[:8]:
+def extract_capacity(text: str):
+    """Return (largest power capacity in MW, largest energy capacity in MWh, label)."""
+    mw, mwh, labels = 0.0, 0.0, []
+    for num, unit in CAP_RE.findall(text):
+        n = num.replace(",", "")
+        if n.count(".") > 1:
+            n = n.replace(".", "")
         try:
-            response = requests.get(
-                url,
-                headers=headers,
-                timeout=45,
-            )
-            response.raise_for_status()
-            content = response.content
-
-            if not content:
-                raise ValueError("Download is empty.")
-
-            # If EIA links to a ZIP archive, locate an Excel workbook within it.
-            if zipfile.is_zipfile(io.BytesIO(content)):
-                with zipfile.ZipFile(io.BytesIO(content)) as archive:
-                    excel_files = [
-                        name for name in archive.namelist()
-                        if name.lower().endswith((".xlsx", ".xls"))
-                        and not name.startswith("__MACOSX/")
-                    ]
-
-                    if not excel_files:
-                        raise ValueError(
-                            "ZIP archive contains no Excel workbook."
-                        )
-
-                    # Prefer generator-related workbook names.
-                    excel_files.sort(
-                        key=lambda name: (
-                            "generator" not in name.lower(),
-                            name.lower(),
-                        )
-                    )
-
-                    content = archive.read(excel_files[0])
-
-            engine = detect_workbook_engine(content)
-
-            if engine is None:
-                content_type = response.headers.get(
-                    "Content-Type", "unknown"
-                )
-                preview = content[:100].decode(
-                    "utf-8", errors="replace"
-                ).replace("\n", " ")
-
-                raise ValueError(
-                    "Response is not a recognized Excel file. "
-                    f"Content-Type={content_type}; preview={preview[:80]}"
-                )
-
-            # Verify format before returning the bytes.
-            pd.ExcelFile(io.BytesIO(content), engine=engine)
-
-            return content, url, engine
-
-        except Exception as exc:
-            errors.append(
-                f"{url}: {type(exc).__name__}: {exc}"
-            )
-
-    raise RuntimeError(
-        "Could not download a readable EIA workbook.\n"
-        + "\n".join(errors)
-    )
-
-
-def find_header_row(df):
-    for i in range(min(40, len(df))):
-        values = [
-            column_key(value)
-            for value in df.iloc[i].tolist()
-            if pd.notna(value)
-        ]
-
-        has_plant = any("plantname" in value for value in values)
-        has_generator = any("generatorid" in value for value in values)
-        has_technology = any("technology" in value for value in values)
-        has_capacity = any("capacity" in value for value in values)
-
-        if has_plant and (
-            has_generator or has_technology or has_capacity
-        ):
-            return i
-
-    return None
-
-
-def parse_eia_workbook(content, engine):
-    excel = pd.ExcelFile(
-        io.BytesIO(content),
-        engine=engine,
-    )
-
-    frames = []
-
-    for sheet in excel.sheet_names:
-        raw = pd.read_excel(
-            io.BytesIO(content),
-            sheet_name=sheet,
-            header=None,
-            engine=engine,
-        )
-
-        if raw.empty:
+            val = float(n) * _UNIT_MW[unit.lower()]
+        except ValueError:
             continue
-
-        header_row = find_header_row(raw)
-
-        if header_row is None:
-            continue
-
-        headers = [
-            str(value).strip() if pd.notna(value)
-            else f"unnamed_{i}"
-            for i, value in enumerate(raw.iloc[header_row].tolist())
-        ]
-
-        table = raw.iloc[header_row + 1:].copy()
-        table.columns = headers
-        table = table.dropna(how="all")
-
-        table = table[
-            [
-                col for col in table.columns
-                if not str(col).lower().startswith("unnamed")
-            ]
-        ].copy()
-
-        if not table.empty:
-            table["EIA Workbook Sheet"] = sheet
-            frames.append(table)
-
-    if not frames:
-        raise RuntimeError(
-            "The workbook opened, but no recognizable generator table "
-            "was found. The workbook layout may have changed."
-        )
-
-    return pd.concat(frames, ignore_index=True, sort=False)
-
-
-@st.cache_data(ttl=24 * 60 * 60, show_spinner=False)
-def load_eia_assets():
-    content, workbook_url, engine = download_eia_inventory()
-
-    raw = parse_eia_workbook(content, engine)
-
-    normalized = standardize_assets(
-        raw,
-        source_name="EIA-860M monthly inventory",
-        source_url=workbook_url,
-    )
-
-    normalized = normalized[
-        normalized["technology_display"].isin(["Solar", "Wind", "BESS"])
-    ].copy()
-
-    if normalized.empty:
-        raise RuntimeError(
-            "No Solar, Wind or BESS records were recognized in the workbook."
-        )
-
-    return normalized, workbook_url
-
-
-# ============================================================
-# TRANSMISSION GRID LINE INGESTION AND VOLTAGE STYLING
-# Supports GeoJSON LineString/MultiLineString and CSV lines with
-# a GeoJSON/WKT geometry field or from/to endpoint coordinates.
-# ============================================================
-
-def normalize_voltage_kv(raw_value):
-    """Return a display label such as '138 kV' from kV or volt values."""
-    if raw_value is None or pd.isna(raw_value):
-        return "Unknown kV"
-
-    text = str(raw_value).strip()
-    if not text or text.lower() in {"nan", "none", "null", "unknown", "n/a"}:
-        return "Unknown kV"
-
-    # Handle multiple voltage values by using the first reported value.
-    # Example: '138000;230000' -> 138 kV. Review multi-voltage assets at source.
-    match = re.search(r"[-+]?\d+(?:\.\d+)?", text.replace(",", " "))
-    if not match:
-        return "Unknown kV"
-
-    try:
-        value = float(match.group(0))
-    except ValueError:
-        return "Unknown kV"
-
-    # Most GIS datasets store voltage in volts (e.g. 138000 V); others store kV.
-    if abs(value) >= 1000:
-        value /= 1000.0
-
-    if value <= 0 or value > 1500:
-        return "Unknown kV"
-
-    if abs(value - round(value)) < 0.15:
-        value = int(round(value))
-        return f"{value} kV"
-
-    return f"{value:g} kV"
-
-
-def voltage_value_from_label(label):
-    match = re.search(r"\d+(?:\.\d+)?", str(label))
-    return float(match.group(0)) if match else float("inf")
-
-
-def build_voltage_color_map(labels):
-    """Provide a distinct, stable color for each voltage level in the upload."""
-    labels = set(labels)
-    color_map = {}
-    if "Unknown kV" in labels:
-        color_map["Unknown kV"] = UNKNOWN_VOLTAGE_COLOR
-    custom_labels = []
-
-    for label in labels:
-        value = voltage_value_from_label(label)
-        if value == float("inf"):
-            continue
-
-        matched_key = next(
-            (key for key in VOLTAGE_COLORS if abs(float(key) - value) < 0.15),
-            None,
-        )
-        if matched_key is not None:
-            color_map[label] = VOLTAGE_COLORS[matched_key]
+        labels.append(f"{num} {unit}")
+        if unit.lower().endswith("h"):
+            mwh = max(mwh, val)
         else:
-            custom_labels.append(label)
-
-    custom_labels.sort(key=lambda x: (voltage_value_from_label(x), x))
-    for i, label in enumerate(custom_labels):
-        color_map[label] = CUSTOM_VOLTAGE_PALETTE[i % len(CUSTOM_VOLTAGE_PALETTE)]
-
-    return color_map
+            mw = max(mw, val)
+    return mw, mwh, " / ".join(dict.fromkeys(labels))[:60]
 
 
-def iter_line_segments(geometry):
-    """Yield coordinate sequences from GeoJSON line geometries."""
-    if not isinstance(geometry, dict):
-        return
+def enrich(item: dict, source: dict) -> dict:
+    text = f"{item.get('title', '')}  {item.get('summary', '')}"
+    title = item.get("title", "")
+    sectors = detect_sectors(text, source.get("focus"))
+    # Type is decided on the title first (more precise), then on the full text.
+    itype = detect_type(title, "media")
+    if itype == "News":
+        itype = detect_type(text, source.get("kind", "media"))
+    countries = detect_countries(text, source.get("home"))
+    mw, mwh, cap = extract_capacity(text)
+    item.update(
+        sectors=sectors,
+        type=itype,
+        countries=countries,
+        regions=sorted({REGION_OF.get(c, "Global") for c in countries}),
+        capacity_mw=mw,
+        capacity_mwh=mwh,
+        capacity=cap,
+    )
+    return item
 
-    geom_type = geometry.get("type", "")
-    coordinates = geometry.get("coordinates")
+# ======================================================================
+# core/fetch.py
+# ======================================================================
+# Concurrent feed fetching with a dependency-free RSS/Atom parser.
+import hashlib
+import html
+import re
+import time
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
-    if geom_type == "LineString" and isinstance(coordinates, list):
-        yield coordinates
-    elif geom_type == "MultiLineString" and isinstance(coordinates, list):
-        for segment in coordinates:
-            yield segment
-    elif geom_type == "GeometryCollection":
-        for child in geometry.get("geometries", []):
-            yield from iter_line_segments(child)
-    elif geom_type == "Feature":
-        yield from iter_line_segments(geometry.get("geometry", {}))
-
-
-def clean_coordinate_segment(coordinates):
-    """Validate GeoJSON coordinate tuples [longitude, latitude, ...]."""
-    if not isinstance(coordinates, (list, tuple)):
-        return None
-
-    clean = []
-    for point in coordinates:
-        if not isinstance(point, (list, tuple)) or len(point) < 2:
-            continue
-        try:
-            lon, lat = float(point[0]), float(point[1])
-        except (TypeError, ValueError):
-            continue
-        if -180 <= lon <= 180 and -90 <= lat <= 90:
-            clean.append((lon, lat))
-
-    return clean if len(clean) >= 2 else None
+import requests
 
 
-def parse_wkt_linestring(value):
-    """Parse WKT LINESTRING and MULTILINESTRING values from grid CSVs."""
-    if not isinstance(value, str):
-        return []
-    text = value.strip()
-    upper = text.upper()
-    if not (upper.startswith("LINESTRING") or upper.startswith("MULTILINESTRING")):
-        return []
-
-    # Split a MULTILINESTRING into its component coordinate groups without
-    # breaking on commas inside each group. This intentionally supports the
-    # common 2D GIS form used by transmission datasets.
-    body_start = text.find("(")
-    body_end = text.rfind(")")
-    if body_start < 0 or body_end <= body_start:
-        return []
-    body = text[body_start + 1:body_end].strip()
-    groups = []
-    if upper.startswith("LINESTRING"):
-        groups = [body.strip().strip("()").strip()]
-    else:
-        depth = 0
-        start = None
-        for i, char in enumerate(body):
-            if char == "(":
-                if depth == 0:
-                    start = i + 1
-                depth += 1
-            elif char == ")":
-                depth -= 1
-                if depth == 0 and start is not None:
-                    groups.append(body[start:i])
-                    start = None
-        if not groups:
-            groups = [body.replace("(", "").replace(")", "")]
-
-    output = []
-    for group in groups:
-        points = []
-        for pair in group.split(","):
-            numbers = re.findall(r"[-+]?\d+(?:\.\d+)?", pair)
-            if len(numbers) >= 2:
-                # WKT GIS convention: x=longitude, y=latitude.
-                points.append((float(numbers[0]), float(numbers[1])))
-        if len(points) >= 2:
-            output.append(points)
-    return output
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/124.0 Safari/537.36 EnergyIntelBot/1.0")
+TIMEOUT = 15
+_TAG_RE = re.compile(r"<[^>]+>")
+_WS_RE = re.compile(r"\s+")
 
 
-def find_voltage_column(columns):
-    # Prefer explicit kV / voltage fields over unrelated fields.
-    normalized = [(column_key(c), c) for c in columns]
-    priorities = ["voltagekv", "nominalvoltage", "operatingvoltage", "voltage", "kv", "volts"]
-    for wanted in priorities:
-        for key, original in normalized:
-            if key == wanted or (wanted == "voltage" and key.startswith("voltage")):
-                return original
-    for key, original in normalized:
-        if "voltage" in key or key.endswith("kv"):
-            return original
-    return None
-
-
-def _read_grid_source(source, filename=None):
-    """Read a path, Streamlit upload, or bytes into (filename, content)."""
-    if isinstance(source, (str, Path)):
-        path = Path(source)
-        return filename or path.name, path.read_bytes()
-    if isinstance(source, (bytes, bytearray)):
-        return filename or "grid_data.bin", bytes(source)
-    name = filename or getattr(source, "name", "grid_data.csv")
-    if hasattr(source, "seek"):
-        source.seek(0)
-    content = source.read()
-    if hasattr(source, "seek"):
-        source.seek(0)
-    return name, content
-
-
-def _voltage_from_properties(properties, fallback_text=""):
-    """Read voltage from a property field, with a label/name fallback."""
-    properties = properties or {}
-    col = find_voltage_column(properties.keys())
-    if col is not None and properties.get(col) not in (None, ""):
-        candidate = properties.get(col)
-        if pd.notna(candidate) and str(candidate).strip():
-            return candidate
-
-    for key, value in properties.items():
-        key_norm = column_key(key)
-        if ("voltage" in key_norm or key_norm.endswith("kv") or key_norm == "volts") and value not in (None, ""):
-            if pd.notna(value) and str(value).strip():
-                return value
-
-    text = str(fallback_text or "")
-    match = re.search(r"(?i)(\d+(?:\.\d+)?)\s*k\s*v\b", text)
-    if match:
-        return match.group(1) + " kV"
-    # KML layer names occasionally encode voltage in volts, e.g. 138000.
-    match = re.search(r"(?<!\d)(\d{4,6})(?!\d)", text)
-    if match:
-        value = int(match.group(1))
-        if 10000 <= value <= 800000:
-            return value
-    return None
-
-
-def _parse_kml_coordinates(text):
-    """Parse KML coordinates: lon,lat[,alt] whitespace separated."""
-    points = []
+def _clean(text: str, limit: int = 400) -> str:
     if not text:
-        return points
-    for token in text.strip().split():
-        parts = token.split(",")
-        if len(parts) < 2:
-            continue
-        try:
-            points.append((float(parts[0]), float(parts[1])))
-        except (TypeError, ValueError):
-            continue
-    return points
-
-
-def _local_xml_name(tag):
-    return tag.rsplit("}", 1)[-1].lower() if "}" in tag else tag.lower()
-
-
-def _parse_kml_or_kmz(content, filename):
-    """Parse KML/KMZ line geometries and point features with voltage metadata."""
-    grouped = {}
-    points = []
-    segment_count = 0
-
-    def add_line(coords, voltage_raw):
-        nonlocal segment_count
-        clean = clean_coordinate_segment(coords)
-        if not clean:
-            return
-        label = normalize_voltage_kv(voltage_raw)
-        grouped.setdefault(label, []).append(
-            ([point[0] for point in clean], [point[1] for point in clean])
-        )
-        segment_count += 1
-
-    if filename.lower().endswith(".kmz"):
-        try:
-            archive = zipfile.ZipFile(io.BytesIO(content))
-        except zipfile.BadZipFile as exc:
-            raise ValueError("The KMZ file is not a valid ZIP/KMZ archive.") from exc
-        with archive:
-            kml_names = [n for n in archive.namelist() if n.lower().endswith(".kml")]
-            if not kml_names:
-                raise ValueError("No KML document was found inside the KMZ archive.")
-            documents = [(n, archive.read(n)) for n in kml_names]
-    else:
-        documents = [(filename, content)]
-
-    for document_name, xml_content in documents:
-        try:
-            root = ET.fromstring(xml_content)
-        except ET.ParseError as exc:
-            raise ValueError(f"Could not parse KML document {document_name}: {exc}") from exc
-
-        placemarks = [el for el in root.iter() if _local_xml_name(el.tag) == "placemark"]
-        for placemark in placemarks:
-            name = ""
-            description = ""
-            properties = {}
-
-            for child in placemark.iter():
-                tag = _local_xml_name(child.tag)
-                if tag == "name" and not name:
-                    name = (child.text or "").strip()
-                elif tag == "description" and not description:
-                    description = (child.text or "").strip()
-                elif tag == "data":
-                    prop_name = child.attrib.get("name")
-                    if prop_name:
-                        for sub in child:
-                            if _local_xml_name(sub.tag) == "value":
-                                properties[prop_name] = (sub.text or "").strip()
-                elif tag == "simpledata":
-                    prop_name = child.attrib.get("name")
-                    if prop_name:
-                        properties[prop_name] = (child.text or "").strip()
-
-            voltage_raw = _voltage_from_properties(
-                properties, f"{name} {description} {document_name}"
-            )
-
-            for element in placemark.iter():
-                tag = _local_xml_name(element.tag)
-                if tag not in {"linestring", "point"}:
-                    continue
-                coord_text = ""
-                for child in element.iter():
-                    if _local_xml_name(child.tag) == "coordinates":
-                        coord_text = child.text or ""
-                        break
-                coords = _parse_kml_coordinates(coord_text)
-
-                if tag == "linestring":
-                    add_line(coords, voltage_raw)
-                elif tag == "point" and coords:
-                    lon, lat = coords[0]
-                    if -180 <= lon <= 180 and -90 <= lat <= 90:
-                        points.append({
-                            "name": name or "Grid / substation",
-                            "longitude": lon,
-                            "latitude": lat,
-                            "voltage_label": normalize_voltage_kv(voltage_raw),
-                            "source_file": filename,
-                        })
-
-    return grouped, segment_count, points
-
-
-def load_transmission_lines(source, filename=None):
-    """Load CSV, GeoJSON, KML or KMZ; return lines, count and grid points."""
-    if source is None:
-        return {}, 0, []
-
-    name, content = _read_grid_source(source, filename)
-    if len(content) > MAX_UPLOAD_MB * 1024 * 1024:
-        raise ValueError(f"Grid file exceeds the {MAX_UPLOAD_MB} MB limit.")
-
-    lower_name = name.lower()
-    grouped = {}
-    points = []
-    segment_count = 0
-
-    def add_segment(coords, voltage_raw):
-        nonlocal segment_count
-        cleaned = clean_coordinate_segment(coords)
-        if not cleaned:
-            return
-        label = normalize_voltage_kv(voltage_raw)
-        grouped.setdefault(label, []).append(
-            ([point[0] for point in cleaned], [point[1] for point in cleaned])
-        )
-        segment_count += 1
-
-    def add_point(lon, lat, point_name, voltage_raw=None):
-        try:
-            lon, lat = float(lon), float(lat)
-        except (TypeError, ValueError):
-            return
-        if -180 <= lon <= 180 and -90 <= lat <= 90:
-            points.append({
-                "name": str(point_name or "Grid / substation"),
-                "longitude": lon,
-                "latitude": lat,
-                "voltage_label": normalize_voltage_kv(voltage_raw),
-                "source_file": name,
-            })
-
-    def add_geometry(geometry, properties=None, label_text=""):
-        if not isinstance(geometry, dict):
-            return
-        properties = properties or {}
-        voltage_raw = _voltage_from_properties(properties, label_text)
-        geom_type = geometry.get("type", "")
-        coords = geometry.get("coordinates")
-
-        if geom_type == "Feature":
-            props = geometry.get("properties") or properties
-            add_geometry(geometry.get("geometry") or {}, props, label_text)
-        elif geom_type == "GeometryCollection":
-            for child in geometry.get("geometries", []):
-                add_geometry(child, properties, label_text)
-        elif geom_type == "LineString":
-            add_segment(coords, voltage_raw)
-        elif geom_type == "MultiLineString":
-            for segment in coords or []:
-                add_segment(segment, voltage_raw)
-        elif geom_type == "Point" and isinstance(coords, (list, tuple)) and len(coords) >= 2:
-            add_point(coords[0], coords[1], label_text, voltage_raw)
-        elif geom_type == "MultiPoint":
-            for pt in coords or []:
-                if len(pt) >= 2:
-                    add_point(pt[0], pt[1], label_text, voltage_raw)
-
-    if lower_name.endswith((".kmz", ".kml")):
-        grouped, segment_count, points = _parse_kml_or_kmz(content, name)
-
-    elif lower_name.endswith((".geojson", ".json")):
-        try:
-            document = json.loads(content.decode("utf-8-sig"))
-        except Exception as exc:
-            raise ValueError(f"Cannot read GeoJSON/JSON file: {exc}") from exc
-
-        if document.get("type") == "FeatureCollection":
-            features = document.get("features", [])
-        elif document.get("type") == "Feature":
-            features = [document]
-        else:
-            features = [{"type": "Feature", "geometry": document, "properties": {}}]
-
-        for feature in features:
-            properties = feature.get("properties") or {}
-            feature_name = (
-                properties.get("name") or properties.get("Name")
-                or properties.get("substation") or properties.get("id") or name
-            )
-            add_geometry(feature.get("geometry") or {}, properties, str(feature_name))
-
-    elif lower_name.endswith(".csv"):
-        try:
-            df = pd.read_csv(io.BytesIO(content))
-        except Exception as exc:
-            raise ValueError(f"Cannot read grid CSV: {exc}") from exc
-
-        norm_cols = {column_key(c): c for c in df.columns}
-        voltage_col = find_voltage_column(df.columns)
-        geometry_col = next(
-            (norm_cols[k] for k in ["geometry", "geojson", "linegeometry", "coordinates", "wkt"] if k in norm_cols),
-            None,
-        )
-
-        endpoint_aliases = {
-            "from_lon": ["fromlon", "fromlongitude", "startlon", "startlongitude", "lon1", "longitude1", "x1"],
-            "from_lat": ["fromlat", "fromlatitude", "startlat", "startlatitude", "lat1", "latitude1", "y1"],
-            "to_lon": ["tolon", "tolongitude", "endlon", "endlongitude", "lon2", "longitude2", "x2"],
-            "to_lat": ["tolat", "tolatitude", "endlat", "endlatitude", "lat2", "latitude2", "y2"],
-        }
-        endpoint_cols = {
-            standard: next((norm_cols[a] for a in aliases if a in norm_cols), None)
-            for standard, aliases in endpoint_aliases.items()
-        }
-
-        lat_col = next((norm_cols[k] for k in ["latitude", "lat", "y"] if k in norm_cols), None)
-        lon_col = next((norm_cols[k] for k in ["longitude", "lon", "long", "lng", "x"] if k in norm_cols), None)
-        name_col = next((norm_cols[k] for k in ["name", "label", "substation", "substationname", "gridname", "facilityname", "plantname", "id"] if k in norm_cols), None)
-
-        for _, row in df.iterrows():
-            voltage_raw = row.get(voltage_col) if voltage_col else None
-            feature_name = row.get(name_col) if name_col else name
-            handled_line = False
-
-            if geometry_col is not None and pd.notna(row.get(geometry_col)):
-                raw_geometry = row.get(geometry_col)
-                parsed = None
-                if isinstance(raw_geometry, dict):
-                    parsed = raw_geometry
-                elif isinstance(raw_geometry, str):
-                    text = raw_geometry.strip()
-                    try:
-                        parsed = json.loads(text)
-                    except (json.JSONDecodeError, TypeError):
-                        for segment in parse_wkt_linestring(text):
-                            add_segment(segment, voltage_raw)
-                            handled_line = True
-
-                if isinstance(parsed, dict):
-                    add_geometry(parsed, {voltage_col: voltage_raw} if voltage_col else {}, str(feature_name))
-                    handled_line = True
-                elif isinstance(parsed, list) and parsed:
-                    if isinstance(parsed[0], (list, tuple)) and len(parsed[0]) >= 2 and isinstance(parsed[0][0], (int, float)):
-                        add_segment(parsed, voltage_raw)
-                    else:
-                        for segment in parsed:
-                            add_segment(segment, voltage_raw)
-                    handled_line = True
-
-            if not handled_line and all(endpoint_cols.values()):
-                try:
-                    add_segment([
-                        [float(row[endpoint_cols["from_lon"]]), float(row[endpoint_cols["from_lat"]])],
-                        [float(row[endpoint_cols["to_lon"]]), float(row[endpoint_cols["to_lat"]])],
-                    ], voltage_raw)
-                    handled_line = True
-                except (TypeError, ValueError, KeyError):
-                    pass
-
-            # Point-like grid/substation CSVs can be shown at the same time.
-            if lat_col is not None and lon_col is not None:
-                add_point(row.get(lon_col), row.get(lat_col), feature_name, voltage_raw)
-
-    else:
-        raise ValueError("Supported grid files: CSV, GeoJSON, JSON, KML and KMZ.")
-
-    if segment_count == 0 and not points:
-        raise ValueError(
-            "No valid grid geometries or points were found. Use a KMZ/KML with "
-            "LineString or Point features, GeoJSON with line/point geometry, or "
-            "CSV with WKT/GeoJSON geometry, endpoint coordinates, or latitude/longitude."
-        )
-
-    return grouped, segment_count, points
-
-
-@st.cache_data(ttl=300, show_spinner=False)
-def discover_repository_grid_files():
-    """Find transmission files in the repository, including generically named CSVs.
-
-    Cached for five minutes so the repository is not rescanned on every rerun.
-    """
-    root = Path(__file__).resolve().parent
-    excluded_dirs = {".git", ".venv", "venv", "__pycache__", ".streamlit", "node_modules"}
-    grid_name_pattern = re.compile(
-        r"(transmission|trans.?line|power.?line|grid|substation|electric.?line|network|pylons|electricity.?infrastructure)",
-        re.IGNORECASE,
-    )
-    candidates = []
-    asset_csv_names = {"renewable_asset_register.csv"}
-    # These are known non-grid data families; don't accidentally treat them as line files.
-    unrelated_name_pattern = re.compile(r"(lmp|price|pricing|settlement|eia.?860|asset.?register|renewable.?asset|generation|demand|weather)", re.I)
-
-    for path in root.rglob("*"):
-        if not path.is_file() or any(part in excluded_dirs for part in path.parts):
-            continue
-        suffix = path.suffix.lower()
-        if suffix not in {".csv", ".geojson", ".json", ".kml", ".kmz"}:
-            continue
-        if path.name.lower() in asset_csv_names:
-            continue
-
-        # Spatial formats are considered grid inputs. For CSV/JSON, accept a
-        # grid-oriented filename OR inspect headers so a file named data.csv
-        # is still detected when it contains line geometry/coordinates/voltage.
-        if suffix in {".kmz", ".kml", ".geojson"} or grid_name_pattern.search(path.stem):
-            candidates.append(path)
-            continue
-        if suffix == ".json" and grid_name_pattern.search(path.name):
-            candidates.append(path)
-            continue
-        if suffix == ".csv" and not unrelated_name_pattern.search(path.stem):
-            try:
-                headers = pd.read_csv(path, nrows=0).columns
-                normalized = {column_key(c) for c in headers}
-                has_geometry = bool(normalized & {"geometry", "geojson", "linegeometry", "wkt", "coordinates", "shape", "geom", "thegeom"})
-                has_endpoints = bool(normalized & {"fromlon", "fromlongitude", "startlon", "lon1", "x1"}) and bool(normalized & {"tolon", "tolongitude", "endlon", "lon2", "x2"})
-                has_spatial_points = bool(normalized & {"latitude", "lat", "y"}) and bool(normalized & {"longitude", "lon", "long", "lng", "x"})
-                has_line_attributes = bool(normalized & {"lineid", "transmissionlineid", "circuitid", "assetid", "featureid"}) and bool(normalized & {"voltage", "voltagekv", "nominalvoltage", "kv", "volts"})
-                if has_geometry or has_endpoints or has_spatial_points or has_line_attributes:
-                    candidates.append(path)
-            except Exception:
-                # A grid-named CSV is included above; unreadable generic CSVs are ignored.
-                pass
-
-    # Keep KMZ/KML geometry sources first, then CSVs/attributes; stable ordering.
-    return sorted(set(candidates), key=lambda p: (p.suffix.lower() == ".csv", str(p).lower()))
-
-def transmission_line_traces(grouped_lines):
-    """Create map line traces plus the exact colors used for the legend."""
-    labels = list(grouped_lines.keys())
-    colors = build_voltage_color_map(labels)
-    traces = []
-
-    def sort_key(label):
-        return (voltage_value_from_label(label), label)
-
-    for label in sorted(labels, key=sort_key):
-        all_lon, all_lat = [], []
-        for lons, lats in grouped_lines[label]:
-            all_lon.extend(lons)
-            all_lat.extend(lats)
-            all_lon.append(None)
-            all_lat.append(None)
-
-        traces.append(
-            MAP_TRACE_CLASS(
-                lon=all_lon,
-                lat=all_lat,
-                mode="lines",
-                line=dict(color=colors[label], width=4),
-                name=f"{label} transmission",
-                legendgroup=f"transmission-{label}",
-                showlegend=True,
-                hovertemplate=f"<b>{label}</b><br>Transmission line<extra></extra>",
-            )
-        )
-
-    return traces, colors
-
-
-def transmission_legend_html(color_map):
-    """HTML legend that stays readable on the Sunstripe ivory background."""
-    if not color_map:
         return ""
-
-    labels = sorted(
-        color_map.keys(),
-        key=lambda label: (voltage_value_from_label(label), label),
-    )
-
-    items = []
-    for label in labels:
-        color = color_map[label]
-        items.append(
-            '<span style="display:inline-flex;align-items:center;gap:7px;'
-            'border:1px solid #E7E0DB;border-radius:16px;padding:6px 10px;'
-            'margin:3px 5px 3px 0;background:#FFFDFA;color:#000000;'
-            'font:12px DM Sans,Arial,sans-serif;">'
-            f'<span style="display:inline-block;width:24px;height:4px;'
-            f'border-radius:2px;background:{color};"></span>{label}</span>'
-        )
-
-    return (
-        '<div style="margin:10px 0 14px;color:#000000;">'
-        '<div style="font-weight:700;font-size:13px;margin-bottom:5px;">'
-        'Transmission voltage legend</div>'
-        + ''.join(items)
-        + '</div>'
-    )
+    text = html.unescape(_TAG_RE.sub(" ", text))
+    text = _WS_RE.sub(" ", text).strip()
+    return text[:limit] + ("…" if len(text) > limit else "")
 
 
-# ============================================================
-# HEADER
-# ============================================================
-
-# One real Streamlit navigation control inside the same full-width navy header.
-# Clicking a letter reruns the app and displays that SIGNAL section below.
-with st.container(key="signal_header", width="stretch"):
-    st.markdown("""
-    <div class="brand">Sunstripe <span class="accent">SELECT</span></div>
-    <div class="brand-tagline">Know Where To Build</div>
-    """, unsafe_allow_html=True)
-
-    selected_signal = st.radio(
-        "SIGNAL navigation",
-        options=["S", "I", "G", "N", "A", "L"],
-        horizontal=True,
-        label_visibility="collapsed",
-        key="signal_nav",
-        width="stretch",
-    )
-
-# Secondary panel (hero, AI copilot, technology filter, register KPIs) - shown small on the right.
-_side_panel = st.container(key="signal_side_panel")
-
-st.markdown("""
-<div class="signal-hero-wrap"><div class="eyebrow">● LOCATION INTELLIGENCE / UNITED STATES</div>
-<div class="hero">Find the right place to build.</div>
-<div class="subtitle">Location and Site Intelligence for Renewable Energy and Large Loads</div></div>
-""", unsafe_allow_html=True)
-
-
-# ============================================================
-# SUNSTRIPE AI — ANALYST CHATBOX
-# Uses Groq chat completions (no live web search).
-# Configure GROQ_API_KEY in Streamlit Secrets.
-# ============================================================
-
-def _sunstripe_ai_answer(chat_messages):
-    """Fast Groq response; avoid slow browser-search retries in the chat path."""
-    api_key = ""
-    model = "openai/gpt-oss-20b"
+def _parse_date(value: str):
+    if not value:
+        return None
+    value = value.strip()
     try:
-        api_key = str(st.secrets.get("GROQ_API_KEY", "")).strip().strip("\"'")
-        model = str(st.secrets.get("GROQ_MODEL", model)).strip() or model
-    except Exception:
-        pass
-    if not api_key:
-        api_key = os.getenv("GROQ_API_KEY", "").strip().strip("\"'")
-    if not api_key:
-        raise RuntimeError(
-            "Sunstripe AI needs GROQ_API_KEY in Streamlit Secrets. Add it in Streamlit Cloud → Settings → Secrets."
-        )
-
-    instructions = """You are Sunstripe SELECT AI, a concise analyst copilot for utility-scale solar, wind, BESS, large loads and US power markets. Help with site screening, land, permitting, transmission, interconnection, nodal/LMP analysis, competitors and market/regulatory research. Do not invent live prices, grid capacity, parcel facts or project status. Clearly label assumptions and explain when live data is not connected. Keep answers practical and concise. For site evaluations, use the supplied coordinates and clearly separate preliminary screening from verified due diligence."""
-    messages = [{"role": "system", "content": instructions}]
-    for item in chat_messages[-8:]:
-        role = item.get("role", "user")
-        if role not in ("user", "assistant"):
-            continue
-        content = str(item.get("content", "")).strip()
-        if content:
-            messages.append({"role": role, "content": content})
-
-    endpoint = "https://api.groq.com/openai/v1/chat/completions"
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    body = {
-        "model": model,
-        "messages": messages,
-        "temperature": 0.2,
-        "max_completion_tokens": 1200,
-    }
-    try:
-        response = requests.post(endpoint, headers=headers, json=body, timeout=(5, 25))
-    except requests.Timeout as exc:
-        raise RuntimeError("Sunstripe AI timed out after 25 seconds. Please try again; no repeated retries were made.") from exc
-    except requests.RequestException as exc:
-        raise RuntimeError("Could not connect to Groq. Please try again shortly.") from exc
-
-    if response.status_code >= 400:
+        dt = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
         try:
-            payload = response.json()
-            detail = payload.get("error", {}).get("message", response.text[:300])
-        except (ValueError, AttributeError):
-            detail = response.text[:300]
-        if response.status_code == 401:
-            raise RuntimeError("Groq rejected the API key. Check GROQ_API_KEY in Streamlit Secrets.")
-        if response.status_code == 429:
-            raise RuntimeError("Groq rate limit or quota reached. Wait for the limit to reset and try again.")
-        if response.status_code >= 500:
-            raise RuntimeError("Groq is temporarily returning a server error. Please retry shortly.")
-        raise RuntimeError(f"Groq API error ({response.status_code}): {str(detail)[:300]}")
-
-    payload = response.json()
-    choices = payload.get("choices", [])
-    answer = str(choices[0].get("message", {}).get("content") or "").strip() if choices else ""
-    if not answer:
-        raise RuntimeError("Groq returned no text. Please try again.")
-
-    # Do not imply that a live web search was performed. Preserve any URLs the model provides.
-    urls = re.findall(r"https?://[^\s)\]}>]+", answer)
-    sources = []
-    for url in urls:
-        clean_url = url.rstrip(".,;:")
-        if not any(source.get("url") == clean_url for source in sources):
-            sources.append({"title": clean_url, "url": clean_url})
-    return answer, sources[:8]
-
-
-with _side_panel:
-    st.markdown(
-        """
-        <section class="ss-ai-hero">
-          <div class="ss-ai-orb" aria-hidden="true">✦</div>
-          <div class="ss-ai-copy">
-            <div class="ss-ai-eyebrow">SUNSTRIPE AI <span>•</span> GROQ AI ANALYST</div>
-            <div class="ss-ai-title">Your energy intelligence copilot</div>
-            <div class="ss-ai-description">Tell me what you’re working on. I’ll help you explore sites, grid access, power markets and renewable opportunities.</div>
-            <div class="ss-ai-tags"><span>☀️ Solar</span><span>🌬️ Wind</span><span>🔋 BESS</span><span>⚡ Grid &amp; nodal</span></div>
-          </div>
-          <div class="ss-ai-live"><span class="ss-ai-live-dot"></span> AI assistant ready</div>
-        </section>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    if "sunstripe_ai_messages" not in st.session_state:
-        st.session_state.sunstripe_ai_messages = [
-            {"role": "assistant", "content": "Hi! I’m Sunstripe AI 👋\n\nI can help you evaluate a site, unpack an interconnection issue, research a market, or compare solar, wind and BESS opportunities. What are we exploring today?", "sources": []}
-        ]
-
-    # Clickable starter prompts feed directly into the same chat pipeline.
-    _sunstripe_starters = [
-        ("☀️  Screen a solar site", "Help me screen a potential utility-scale solar site. What inputs and constraints should I evaluate first?"),
-        ("🔋  Explore BESS revenue", "Help me evaluate a utility-scale BESS opportunity, including duration, revenue streams, and the market data required."),
-        ("⚡  Check grid & nodal", "Explain how to assess interconnection and nodal price risk for a renewable or BESS project in the US."),
-        ("🌬️  Compare technologies", "Compare solar, wind, and BESS development opportunities for a US project, and tell me what project details you need."),
-    ]
-    _starter_cols = st.columns(2, gap="small")
-    for _starter_index, (_starter_label, _starter_prompt) in enumerate(_sunstripe_starters):
-        with _starter_cols[_starter_index % 2]:
-            if st.button(_starter_label, key=f"sunstripe_ai_starter_{_starter_index}", use_container_width=True):
-                st.session_state["sunstripe_ai_pending_prompt"] = _starter_prompt
-                st.rerun()
-
-    with st.container(border=True):
-        for _msg in st.session_state.sunstripe_ai_messages:
-            with st.chat_message(_msg["role"]):
-                st.markdown(_msg["content"])
-                if _msg.get("sources"):
-                    with st.expander(f"🔎 Sources ({len(_msg['sources'])})"):
-                        for _source in _msg["sources"]:
-                            st.markdown(f"- [{_source['title']}]({_source['url']})")
-
-        _ai_prompt = st.chat_input(
-            "Ask about a site, grid node, BESS opportunity or power market…",
-            key="sunstripe_ai_prompt",
-        )
-        _pending_ai_prompt = st.session_state.pop("sunstripe_ai_pending_prompt", None)
-        if _pending_ai_prompt:
-            _ai_prompt = _pending_ai_prompt
-
-        if _ai_prompt:
-            st.session_state.sunstripe_ai_messages.append({"role": "user", "content": _ai_prompt, "sources": []})
-            with st.chat_message("user"):
-                st.markdown(_ai_prompt)
-            with st.chat_message("assistant"):
-                with st.spinner("Sunstripe AI is thinking…"):
-                    try:
-                        _ai_answer, _ai_sources = _sunstripe_ai_answer(st.session_state.sunstripe_ai_messages)
-                        st.markdown(_ai_answer)
-                        if _ai_sources:
-                            with st.expander(f"🔎 Sources ({len(_ai_sources)})"):
-                                for _source in _ai_sources:
-                                    st.markdown(f"- [{_source['title']}]({_source['url']})")
-                        st.session_state.sunstripe_ai_messages.append({"role": "assistant", "content": _ai_answer, "sources": _ai_sources})
-                    except Exception as _ai_error:
-                        st.error(str(_ai_error))
-                        st.session_state.sunstripe_ai_messages.append({"role": "assistant", "content": f"I couldn’t complete that request: {_ai_error}", "sources": []})
-            st.rerun()
-
-
-# ============================================================
-# DATA SOURCE SELECTOR
-# REPOSITORY CSV IS THE DEFAULT
-# ============================================================
-
-with st.sidebar:
-    st.markdown("## Sunstripe")
-    st.caption("LOCATION INTELLIGENCE PLATFORM")
-    st.divider()
-
-    data_mode = st.radio(
-        "Project data source",
-        [
-            "Repository CSV",
-            "Upload a file",
-            "EIA live inventory",
-        ],
-        index=0,
-        key="data_mode",
-    )
-
-    uploaded_file = None
-
-    if data_mode == "Upload a file":
-        uploaded_file = st.file_uploader(
-            "Upload project data",
-            type=["csv", "xls", "xlsx"],
-        )
-
-    st.divider()
-    st.markdown("### Transmission & grid")
-    repository_grid_files = discover_repository_grid_files()
-    if repository_grid_files:
-        st.caption("Auto-detected repository grid files:")
-        for grid_path in repository_grid_files:
-            st.caption(f"• {grid_path.relative_to(Path(__file__).resolve().parent)}")
-    else:
-        st.caption("No grid files found in the repository yet.")
-    st.caption("Repository grid files load automatically. Upload additional files only if needed.")
-    transmission_files = st.file_uploader(
-        "Additional transmission / grid files",
-        type=["geojson", "json", "csv", "kml", "kmz"],
-        accept_multiple_files=True,
-        key="transmission_grid_upload",
-        help=(
-            "Supported: CSV line/point data, GeoJSON, KML and KMZ. Files already "
-            "committed to GitHub are detected automatically by filename or spatial format."
-        ),
-    )
-
-
-# ============================================================
-# LOAD DATA
-# ============================================================
-
-source_label = ""
-source_url = ""
-
-
-class _NoAssetData(Exception):
-    """Signals an intentionally empty asset register (the app keeps running)."""
-
-
-try:
-    if data_mode == "Repository CSV":
-        assets = load_repository_csv()
-        source_label = "Repository CSV: renewable_asset_register.csv"
-
-    elif data_mode == "Upload a file":
-        if uploaded_file is None:
-            st.info(
-                "Upload your CSV or Excel asset register in the sidebar. "
-                "S, I, G, N and L work without it; A needs it for the competitor map."
-            )
-            assets = standardize_assets(pd.DataFrame(), source_name="No asset dataset loaded")
-            source_label = "No asset dataset loaded"
-            raise _NoAssetData()
-
-        assets = load_uploaded_file(uploaded_file)
-        source_label = f"User-uploaded dataset: {uploaded_file.name}"
-
-    else:
-        with st.spinner("Downloading and validating EIA data..."):
-            assets, source_url = load_eia_assets()
-
-        source_label = "EIA-860M monthly generator inventory"
-
-except _NoAssetData:
-    pass
-
-except FileNotFoundError:
-    # Missing asset register no longer blocks the platform; only A needs it.
-    st.warning(
-        "renewable_asset_register.csv is not in the repository, so the A tab has no competitor data. "
-        "S, I, G, N and L still work. Add the CSV to GitHub, upload a file, or choose EIA live inventory in the sidebar."
-    )
-    assets = standardize_assets(pd.DataFrame(), source_name="No asset dataset loaded")
-    source_label = "No asset dataset loaded"
-
-except Exception as exc:
-    st.warning(
-        f"The selected asset dataset could not be loaded ({type(exc).__name__}: {str(exc)[:200]}). "
-        "S, I, G, N and L still work; use Repository CSV or Upload a file for the A tab."
-    )
-    st.markdown(f"[Open the official EIA data page]({EIA_PAGE})")
-    assets = standardize_assets(pd.DataFrame(), source_name="No asset dataset loaded")
-    source_label = "No asset dataset loaded"
-
-
-# Load repository transmission/grid files automatically. Uploads are additive.
-# repository_grid_files was already discovered (and cached) in the sidebar above.
-transmission_groups = {}
-transmission_segment_count = 0
-grid_point_records = []
-transmission_source_names = []
-transmission_load_errors = []
-
-sources_to_load = [(path, path.name) for path in repository_grid_files]
-for uploaded_grid_file in (transmission_files or []):
-    sources_to_load.append((uploaded_grid_file, uploaded_grid_file.name))
-
-for grid_source, grid_filename in sources_to_load:
-    try:
-        if hasattr(grid_source, "seek"):
-            grid_source.seek(0)
-        groups, count, points = load_transmission_lines(
-            grid_source,
-            filename=grid_filename,
-        )
-        for voltage_label, segments in groups.items():
-            transmission_groups.setdefault(voltage_label, []).extend(segments)
-        transmission_segment_count += count
-        grid_point_records.extend(points)
-        transmission_source_names.append(grid_filename)
-    except Exception as exc:
-        transmission_load_errors.append(f"{grid_filename}: {exc}")
-
-if transmission_load_errors:
-    with st.sidebar.expander("Grid file warnings", expanded=False):
-        for message in transmission_load_errors:
-            st.warning(message)
-
-grid_points = pd.DataFrame(grid_point_records)
-if not grid_points.empty:
-    grid_points = grid_points.drop_duplicates(
-        subset=["name", "longitude", "latitude", "source_file"]
-    ).reset_index(drop=True)
-
-
-# ============================================================
-# DEFENSIVE VALIDATION
-# This prevents the original technology_display KeyError.
-# ============================================================
-
-if "technology_display" not in assets.columns:
-    assets = standardize_assets(
-        assets,
-        source_name=source_label or "Loaded dataset",
-        source_url=source_url,
-    )
-
-if "technology_display" not in assets.columns:
-    st.error(
-        "Technology classification could not be created. "
-        "Check the technology, fuel type or energy source column in your CSV."
-    )
-    st.stop()
-
-
-# ============================================================
-# TECHNOLOGY SELECTION
-# ============================================================
-
-with _side_panel:
-    st.markdown(
-        '<div class="section-title">Select technology</div>',
-        unsafe_allow_html=True,
-    )
-
-    technology_choice = st.radio(
-        "Show projects",
-        ["All technologies", "Solar", "Wind", "BESS"],
-        horizontal=True,
-        key="technology_choice",
-    )
-
-if technology_choice == "All technologies":
-    working = assets[
-        assets["technology_display"].isin(["Solar", "Wind", "BESS"])
-    ].copy()
-else:
-    working = assets[
-        assets["technology_display"] == technology_choice
-    ].copy()
-
-
-# ============================================================
-# SIDEBAR FILTERS
-# ============================================================
-
-with st.sidebar:
-    st.divider()
-    st.markdown("### Asset filters")
-
-    state_options = sorted(
-        working["state"].fillna("Unknown").astype(str).unique().tolist()
-    )
-
-    selected_states = st.multiselect(
-        "State",
-        state_options,
-        default=[],
-        help="Leave empty to include all states.",
-    )
-
-    status_options = sorted(
-        working["status"].fillna("Unknown").astype(str).unique().tolist()
-    )
-
-    selected_statuses = st.multiselect(
-        "Project / generator status",
-        status_options,
-        default=status_options,
-    )
-
-    working["nameplate_capacity_mw"] = pd.to_numeric(
-        working["nameplate_capacity_mw"],
-        errors="coerce",
-    )
-
-    max_mw = working["nameplate_capacity_mw"].max()
-    max_mw = max(1.0, float(max_mw)) if pd.notna(max_mw) else 1.0
-
-    capacity_range = st.slider(
-        "Nameplate capacity (MW)",
-        min_value=0.0,
-        max_value=max_mw,
-        value=(0.0, max_mw),
-    )
-
-
-# ============================================================
-# APPLY FILTERS
-# ============================================================
-
-filtered = working[
-    working["status"].fillna("Unknown").astype(str).isin(selected_statuses)
-].copy()
-
-if selected_states:
-    filtered = filtered[
-        filtered["state"].fillna("Unknown").astype(str).isin(selected_states)
-    ].copy()
-
-filtered["nameplate_capacity_mw"] = pd.to_numeric(
-    filtered["nameplate_capacity_mw"],
-    errors="coerce",
-)
-
-filtered = filtered[
-    filtered["nameplate_capacity_mw"].between(*capacity_range)
-].copy()
-
-
-# ============================================================
-# KPI SUMMARY
-# ============================================================
-
-records_count = len(filtered)
-capacity_total = filtered["nameplate_capacity_mw"].sum()
-state_count = filtered["state"].nunique()
-
-plant_count = (
-    filtered["plant_code"].nunique()
-    if "plant_code" in filtered
-    else records_count
-)
-
-technology_counts = filtered["technology_display"].value_counts()
-
-solar_count = int(technology_counts.get("Solar", 0))
-wind_count = int(technology_counts.get("Wind", 0))
-bess_count = int(technology_counts.get("BESS", 0))
-
-with _side_panel:
-    k1, k2 = st.columns(2)
-    k3, k4 = st.columns(2)
-
-    with k1:
-        st.markdown(
-            f'<div class="kpi-card"><div class="kpi-value">'
-            f'{records_count:,}</div><div class="kpi-label">'
-            'Generator records in view</div></div>',
-            unsafe_allow_html=True,
-        )
-
-    with k2:
-        st.markdown(
-            f'<div class="kpi-card"><div class="kpi-value">'
-            f'{capacity_total:,.1f} MW</div><div class="kpi-label">'
-            'Represented nameplate capacity</div></div>',
-            unsafe_allow_html=True,
-        )
-
-    with k3:
-        st.markdown(
-            f'<div class="kpi-card"><div class="kpi-value">'
-            f'{plant_count:,}</div><div class="kpi-label">'
-            'Distinct plant codes</div></div>',
-            unsafe_allow_html=True,
-        )
-
-    with k4:
-        st.markdown(
-            f'<div class="kpi-card"><div class="kpi-value">'
-            f'{state_count:,}</div><div class="kpi-label">'
-            'States represented</div></div>',
-            unsafe_allow_html=True,
-        )
-
-    st.markdown(
-        f'<div class="pill-row">'
-        f'<span class="pill">Solar · {solar_count:,}</span>'
-        f'<span class="pill">Wind · {wind_count:,}</span>'
-        f'<span class="pill">BESS · {bess_count:,}</span>'
-        f'</div>',
-        unsafe_allow_html=True,
-    )
-
-    st.caption(f"Data source: {source_label}")
-
-    if source_url:
-        st.markdown(f"[Open source workbook]({source_url})")
-
-    if data_mode == "EIA live inventory":
-        st.info(
-            "EIA monthly information is preliminary and may be revised."
-        )
-
-
-
-# ============================================================
-# GEOCODING HELPERS (used by L). Site selection and due diligence for S
-# now live in signal_site_ui.py / signal_geo.py.
-# ============================================================
-
-# ════════════════════════════════════════════════════════════════
-# GEOCODING — free Nominatim
-# ════════════════════════════════════════════════════════════════
-@st.cache_data(ttl=3600)
-def geocode(query):
-    try:
-        r = requests.get("https://nominatim.openstreetmap.org/search",
-                         params={"q": query, "format": "json", "limit": 1, "countrycodes": "us"},
-                         headers={"User-Agent": "SiteIQ/1.0"}, timeout=8)
-        data = r.json()
-        if data:
-            return float(data[0]["lat"]), float(data[0]["lon"]), data[0].get("display_name", "")
-    except Exception:
-        pass
-    return None, None, None
-
-@st.cache_data(ttl=3600)
-def reverse_geocode(lat, lon):
-    try:
-        r = requests.get("https://nominatim.openstreetmap.org/reverse",
-                         params={"lat": lat, "lon": lon, "format": "json"},
-                         headers={"User-Agent": "SiteIQ/1.0"}, timeout=8)
-        data = r.json()
-        addr = data.get("address", {})
-        county = addr.get("county", "Unknown")
-        state = addr.get("state", "Unknown")
-        return county, state, data.get("display_name", "")
-    except Exception:
-        return "Unknown", "Unknown", ""
-
-# ============================================================
-# LOCATION EXPLORER: SEPARATE RENEWABLE AND TRANSMISSION MAPS
-# ============================================================
-
-# Main workspace tabs follow the SIGNAL flow as closely as the existing
-# feature set permits. SiteIQ includes the site/community screening tools;
-# Transmission network covers interconnection/grid visibility; asset and
-# project views support alternatives/competitor review. Land & Real Estate is last.
-# The selected SIGNAL letter controls which main section is displayed.
-if selected_signal == "S":
-    render_signal_s()
-else:
-    # Every other SIGNAL tab works on the site selected in S.
-    render_active_site_banner()
-
-
-def _read_signal_table(upload):
-    """Read an uploaded CSV/Excel evidence file without forcing asset-register columns onto it."""
-    check_upload_size(upload)
-    filename = str(getattr(upload, "name", "")).lower()
-    content = upload.getvalue() if hasattr(upload, "getvalue") else upload.read()
-    if filename.endswith(".csv"):
-        return pd.read_csv(io.BytesIO(content))
-    if filename.endswith(".xlsx"):
-        return pd.read_excel(io.BytesIO(content), engine="openpyxl")
-    if filename.endswith(".xls"):
-        return pd.read_excel(io.BytesIO(content), engine="xlrd")
-    raise ValueError("Use a CSV, XLSX or XLS file.")
-
-
-def fit_map_view(latitudes, longitudes, width=1350, height=700, zoom_padding=0.45):
-    """Calculate a map center/zoom that fits the supplied geographic extent."""
-    import math
-
-    clean_pairs = []
-    for lat, lon in zip(latitudes, longitudes):
-        try:
-            lat = float(lat)
-            lon = float(lon)
-        except (TypeError, ValueError):
-            continue
-        if not (math.isfinite(lat) and math.isfinite(lon)):
-            continue
-        if -90 <= lat <= 90 and -180 <= lon <= 180:
-            clean_pairs.append((lat, lon))
-
-    if not clean_pairs:
-        return {"lat": 39.0, "lon": -98.0}, 3.0
-
-    lats = [p[0] for p in clean_pairs]
-    lons = [p[1] for p in clean_pairs]
-    lat_min, lat_max = min(lats), max(lats)
-    lon_min, lon_max = min(lons), max(lons)
-    center = {"lat": (lat_min + lat_max) / 2, "lon": (lon_min + lon_max) / 2}
-
-    # Use projected Mercator span for vertical fitting and geographic span for
-    # horizontal fitting. The margin ensures endpoints are not clipped.
-    lon_span = max(lon_max - lon_min, 0.02)
-    zoom_x = math.log2((width * 360.0) / (512.0 * lon_span))
-
-    def mercator_y(latitude):
-        latitude = max(-85.0, min(85.0, latitude))
-        radians = math.radians(latitude)
-        return math.log(math.tan(math.pi / 4.0 + radians / 2.0))
-
-    mercator_span = max(mercator_y(lat_max) - mercator_y(lat_min), 0.0001)
-    zoom_y = math.log2((height * 2.0 * math.pi) / (512.0 * mercator_span))
-    zoom = max(0.0, min(15.0, min(zoom_x, zoom_y) - zoom_padding))
-    return center, zoom
-
-
-if selected_signal == "A":
-    from signal_alternatives import render_signal_a
-    from signal_site_ui import get_active_site as _a_active_site
-    try:
-        render_signal_a(
-            _a_active_site(),
-            get_due_diligence(),
-            assets=assets if source_label != "No asset dataset loaded" else None,
-            eia_loader=lambda: load_eia_assets()[0],
-            asset_source=source_label,
-        )
-    except Exception as _a_exc:
-        st.error(f"Competitor analysis could not run: {_a_exc}")
-
-
-# ============================================================
-# DEDICATED TRANSMISSION NETWORK MAP
-# ============================================================
-
-if selected_signal == "G":
-    from signal_grid import render_signal_g
-    from signal_site_ui import get_active_site as _g_active_site
-    try:
-        render_signal_g(_g_active_site(), get_due_diligence(), eia_loader=lambda: load_eia_assets()[0])
-    except Exception as _g_exc:
-        st.error(f"Grid & nodal analysis could not run: {_g_exc}")
-
-    st.markdown('<div class="section-title">More grid tools</div>', unsafe_allow_html=True)
-    _g_tool = st.radio(
-        "More grid tools",
-        ["Hide", "National substation & line maps", "ERCOT bus & substation registry", "Upload an LMP file", "Upload curtailment data"],
-        horizontal=True, label_visibility="collapsed", key="signal_g_more_tool",
-    )
-    if _g_tool == "National substation & line maps":
-        # Render grid geometry supplied in the repository or uploaded in the sidebar.
-        if transmission_groups or not grid_points.empty:
-            grid_fig = go.Figure()
-            grid_traces, _grid_color_map = transmission_line_traces(transmission_groups)
-            for _trace in grid_traces:
-                grid_fig.add_trace(_trace)
-
-            if not grid_points.empty:
-                _valid_grid_points = grid_points.copy()
-                _valid_grid_points["latitude"] = pd.to_numeric(_valid_grid_points["latitude"], errors="coerce")
-                _valid_grid_points["longitude"] = pd.to_numeric(_valid_grid_points["longitude"], errors="coerce")
-                _valid_grid_points = _valid_grid_points.dropna(subset=["latitude", "longitude"])
-                if not _valid_grid_points.empty:
-                    grid_fig.add_trace(
-                        MAP_TRACE_CLASS(
-                            lon=_valid_grid_points["longitude"],
-                            lat=_valid_grid_points["latitude"],
-                            mode="markers",
-                            marker=dict(size=8, color=RED, opacity=0.9),
-                            text=_valid_grid_points["name"].astype(str),
-                            name="Grid points / substations",
-                            hovertemplate="<b>%{text}</b><br>Grid point<extra></extra>",
-                        )
-                    )
-
-            _grid_lats = []
-            _grid_lons = []
-            for _segments in transmission_groups.values():
-                for _lons, _lats in _segments:
-                    _grid_lons.extend(_lons)
-                    _grid_lats.extend(_lats)
-            if not grid_points.empty:
-                _grid_lats.extend(pd.to_numeric(grid_points["latitude"], errors="coerce").dropna().tolist())
-                _grid_lons.extend(pd.to_numeric(grid_points["longitude"], errors="coerce").dropna().tolist())
-            _grid_center, _grid_zoom = fit_map_view(_grid_lats, _grid_lons, height=560, zoom_padding=0.6)
-            grid_fig.update_layout(
-                **{MAP_LAYOUT_KEY: dict(style="open-street-map", center=_grid_center, zoom=_grid_zoom)},
-                height=560,
-                margin=dict(t=15, b=10, l=10, r=10),
-                paper_bgcolor=BG,
-                plot_bgcolor=BG,
-                font=dict(family=FONT, size=12, color=BLACK),
-                legend=dict(bgcolor="rgba(251,249,247,0.92)", title="Voltage / layer"),
-            )
-            st.plotly_chart(grid_fig, use_container_width=True, key="signal_transmission_grid_map")
-            st.caption(
-                f"Loaded {transmission_segment_count:,} line segment(s) and {len(grid_points):,} point record(s) "
-                f"from: {', '.join(transmission_source_names) if transmission_source_names else 'uploaded/repository grid files'}. "
-                "Displayed geometries and voltage labels reflect the supplied dataset; they do not establish available transfer capacity."
-            )
-        else:
-            st.caption("No local transmission geometry is loaded. You can add CSV, GeoJSON, KML or KMZ files using the sidebar; the standalone transmission line map below remains available.")
-
-        st.markdown("### U.S. substation map")
-        # Standalone map component: no MapScaping article, banner, sidebar, or page content.
-        # The live HIFLD-derived ArcGIS feature layer is rendered directly in Leaflet.
-        st.components.v1.html(
-            r"""
-            <!doctype html>
-            <html lang="en">
-            <head>
-              <meta charset="utf-8">
-              <meta name="viewport" content="width=device-width, initial-scale=1">
-              <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-              <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
-              <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.5.3/dist/MarkerCluster.Default.css">
-              <style>
-                html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; font-family:Arial,sans-serif; }
-                #map { width:100%; height:650px; background:#e9eff2; border:1px solid #d6dce2; border-radius:10px; }
-                .leaflet-container { font:12px Arial,sans-serif; }
-                .map-toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 12px; background:rgba(255,255,255,.97); border:1px solid #d8dee6; border-radius:9px; box-shadow:0 2px 12px rgba(16,30,54,.16); max-width:min(680px, calc(100vw - 72px)); }
-                .map-toolbar .map-title { font-size:13px; font-weight:700; letter-spacing:.04em; color:#17263f; margin-right:4px; white-space:nowrap; }
-                .map-toolbar input, .map-toolbar select { height:34px; border:1px solid #cbd3dd; border-radius:6px; padding:0 9px; color:#18263d; background:#fff; font-size:12px; min-width:120px; }
-                .map-toolbar input { width:235px; min-width:150px; }
-                .map-toolbar button { height:34px; border:0; border-radius:6px; padding:0 12px; background:#c8102e; color:#fff; font-weight:700; cursor:pointer; }
-                .map-toolbar button.secondary { background:#263c60; }
-                .map-toolbar button:hover { filter:brightness(.94); }
-                .map-legend { background:rgba(255,255,255,.96); padding:10px 12px; border:1px solid #d8dee6; border-radius:8px; color:#263448; box-shadow:0 2px 10px rgba(16,30,54,.12); line-height:1.65; }
-                .map-legend .legend-title { font-weight:700; font-size:11px; letter-spacing:.04em; margin-bottom:4px; }
-                .legend-dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:7px; border:1px solid rgba(0,0,0,.2); }
-                .map-status { color:#43536a; font-size:11px; padding:4px 7px; background:rgba(255,255,255,.9); border-radius:5px; }
-                .leaflet-popup-content { line-height:1.55; min-width:190px; }
-                .popup-title { font-weight:700; color:#17263f; font-size:13px; margin-bottom:5px; }
-                .popup-grid { display:grid; grid-template-columns:100px 1fr; gap:3px 8px; }
-                .popup-key { color:#66758a; }
-                .popup-val { color:#1f2c40; font-weight:600; overflow-wrap:anywhere; }
-                @media (max-width:700px) {
-                  #map { height:590px; }
-                  .map-toolbar { max-width:calc(100vw - 58px); }
-                  .map-toolbar .map-title { width:100%; }
-                  .map-toolbar input { width:100%; flex:1 1 100%; }
-                  .map-toolbar select { flex:1 1 140px; }
-                }
-              </style>
-            </head>
-            <body>
-              <div id="map"></div>
-              <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-              <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
-              <script src="https://unpkg.com/esri-leaflet@3.0.19/dist/esri-leaflet.js"></script>
-              <script src="https://unpkg.com/esri-leaflet-cluster@3.0.1/dist/esri-leaflet-cluster.js"></script>
-              <script>
-                (function () {
-                  const layerUrl = 'https://services.arcgis.com/HQ0xoN0EzDPBOEci/ArcGIS/rest/services/Substations/FeatureServer/0';
-                  const map = L.map('map', { zoomControl:true, preferCanvas:true }).setView([33.3787, -98.2178], 9);
-                  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                    maxZoom:19,
-                    attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors | Substation data: HIFLD-derived ArcGIS feature layer'
-                  }).addTo(map);
-                  L.control.scale({ imperial:true, metric:true, position:'bottomleft' }).addTo(map);
-
-                  const toolbar = L.control({ position:'topright' });
-                  toolbar.onAdd = function () {
-                    const div = L.DomUtil.create('div', 'map-toolbar');
-                    div.innerHTML = `
-                      <span class="map-title">SUBSTATION EXPLORER</span>
-                      <input id="placeSearch" type="search" placeholder="Search address, city, ZIP or place" aria-label="Search location">
-                      <button id="searchButton" type="button">Search</button>
-                      <select id="voltageFilter" aria-label="Filter by voltage">
-                        <option value="1=1">All voltage classes</option>
-                        <option value="MAX_VOLT >= 345">345 kV and above</option>
-                        <option value="MAX_VOLT >= 100 AND MAX_VOLT < 345">100 to 344 kV</option>
-                        <option value="MAX_VOLT < 100">Below 100 kV</option>
-                        <option value="MAX_VOLT IS NULL">Voltage not recorded</option>
-                      </select>
-                      <button id="locateButton" type="button" class="secondary">My location</button>
-                      <span id="mapStatus" class="map-status">Loading substation layer…</span>
-                    `;
-                    L.DomEvent.disableClickPropagation(div);
-                    L.DomEvent.disableScrollPropagation(div);
-                    return div;
-                  };
-                  toolbar.addTo(map);
-
-                  const legend = L.control({ position:'bottomright' });
-                  legend.onAdd = function () {
-                    const div = L.DomUtil.create('div', 'map-legend');
-                    div.innerHTML = `
-                      <div class="legend-title">MAXIMUM OPERATING VOLTAGE</div>
-                      <div><span class="legend-dot" style="background:#c8102e"></span>345 kV and above</div>
-                      <div><span class="legend-dot" style="background:#f28c28"></span>100 to 344 kV</div>
-                      <div><span class="legend-dot" style="background:#2876d2"></span>Below 100 kV</div>
-                      <div><span class="legend-dot" style="background:#9aa3af"></span>Voltage not recorded</div>
-                    `;
-                    return div;
-                  };
-                  legend.addTo(map);
-
-                  const fields = ['FID','NAME','CITY','STATE','ZIP','TYPE','STATUS','COUNTY','LINES','MAX_VOLT','MIN_VOLT','MAX_INFER','MIN_INFER'];
-                  function voltageColor(props) {
-                    if (props.MAX_VOLT === null || props.MAX_VOLT === undefined || props.MAX_VOLT === '') return '#9aa3af';
-                    const v = Number(props.MAX_VOLT);
-                    if (!Number.isFinite(v)) return '#9aa3af';
-                    if (v >= 345) return '#c8102e';
-                    if (v >= 100) return '#f28c28';
-                    return '#2876d2';
-                  }
-                  function safe(value) {
-                    return String(value === null || value === undefined || value === '' ? 'Not recorded' : value)
-                      .replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-                  }
-                  function popup(feature) {
-                    const p = feature.properties || {};
-                    const name = p.NAME || 'Unnamed substation';
-                    const rows = [
-                      ['City / State', [p.CITY, p.STATE].filter(Boolean).join(', ') || 'Not recorded'],
-                      ['County', p.COUNTY],
-                      ['ZIP', p.ZIP],
-                      ['Max voltage', p.MAX_VOLT === null || p.MAX_VOLT === undefined ? 'Not recorded' : `${p.MAX_VOLT} kV`],
-                      ['Min voltage', p.MIN_VOLT === null || p.MIN_VOLT === undefined ? 'Not recorded' : `${p.MIN_VOLT} kV`],
-                      ['Connected lines', p.LINES],
-                      ['Status', p.STATUS],
-                      ['Facility type', p.TYPE]
-                    ];
-                    return `<div class="popup-title">${safe(name)}</div><div class="popup-grid">${rows.map(r => `<span class="popup-key">${safe(r[0])}</span><span class="popup-val">${safe(r[1])}</span>`).join('')}</div>`;
-                  }
-
-                  const substationLayer = L.esri.Cluster.featureLayer({
-                    url: layerUrl,
-                    where: "TYPE = 'SUBSTATION'",
-                    fields: fields,
-                    pointToLayer: function (feature, latlng) {
-                      return L.circleMarker(latlng, {
-                        radius:5,
-                        color:'#ffffff',
-                        weight:1.1,
-                        fillColor:voltageColor(feature.properties || {}),
-                        fillOpacity:0.9
-                      });
-                    },
-                    onEachFeature: function (feature, layer) {
-                      layer.bindPopup(popup(feature));
-                    },
-                    spiderfyOnMaxZoom:true,
-                    showCoverageOnHover:false,
-                    removeOutsideVisibleBounds:true,
-                    maxClusterRadius:45,
-                    chunkedLoading:true
-                  });
-                  substationLayer.on('loading', function () {
-                    const el = document.getElementById('mapStatus');
-                    if (el) el.textContent = 'Loading substations in this view…';
-                  });
-                  substationLayer.on('load', function () {
-                    const el = document.getElementById('mapStatus');
-                    if (el) {
-                      let n = 0;
-                      substationLayer.eachFeature(function () { n += 1; });
-                      el.textContent = `${n.toLocaleString()} features loaded in view`;
-                    }
-                  });
-                  substationLayer.on('requesterror', function () {
-                    const el = document.getElementById('mapStatus');
-                    if (el) el.textContent = 'Substation service could not be reached';
-                  });
-                  substationLayer.addTo(map);
-
-                  function searchLocation() {
-                    const input = document.getElementById('placeSearch');
-                    const query = input.value.trim();
-                    const status = document.getElementById('mapStatus');
-                    if (!query) { status.textContent = 'Enter an address, city or ZIP'; return; }
-                    status.textContent = 'Searching location…';
-                    const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=us&q=' + encodeURIComponent(query);
-                    fetch(url, { headers: { 'Accept':'application/json' } })
-                      .then(response => { if (!response.ok) throw new Error('Search service unavailable'); return response.json(); })
-                      .then(results => {
-                        if (!results.length) { status.textContent = 'No matching U.S. location found'; return; }
-                        const item = results[0];
-                        map.setView([Number(item.lat), Number(item.lon)], 12);
-                        status.textContent = 'Centered on ' + (item.name || query);
-                      })
-                      .catch(() => { status.textContent = 'Location search unavailable; try a city or ZIP'; });
-                  }
-                  document.getElementById('searchButton').addEventListener('click', searchLocation);
-                  document.getElementById('placeSearch').addEventListener('keydown', function (event) {
-                    if (event.key === 'Enter') searchLocation();
-                  });
-                  document.getElementById('voltageFilter').addEventListener('change', function (event) {
-                    substationLayer.setWhere("TYPE = 'SUBSTATION' AND (" + event.target.value + ")");
-                  });
-                  document.getElementById('locateButton').addEventListener('click', function () {
-                    const status = document.getElementById('mapStatus');
-                    if (!navigator.geolocation) { status.textContent = 'Location is not supported in this browser'; return; }
-                    status.textContent = 'Finding your location…';
-                    navigator.geolocation.getCurrentPosition(
-                      pos => { map.setView([pos.coords.latitude, pos.coords.longitude], 12); status.textContent = 'Centered on your location'; },
-                      () => { status.textContent = 'Location permission was not available'; },
-                      { enableHighAccuracy:false, timeout:10000, maximumAge:60000 }
-                    );
-                  });
-                  setTimeout(() => map.invalidateSize(), 250);
-                  window.addEventListener('resize', () => map.invalidateSize());
-                })();
-              </script>
-            </body>
-            </html>
-            """,
-            height=665,
-            scrolling=False,
-        )
-        st.caption(
-            "Standalone HIFLD-derived substation feature layer. The underlying ArcGIS layer primarily represents transmission substations at 69 kV and above; lower-voltage coverage may be incomplete. "
-            "Facility locations and attributes are for screening only and do not indicate available interconnection capacity."
-        )
-
-        st.markdown("### U.S. transmission line map")
-        # Standalone transmission map in the same Leaflet style as the substation map.
-        # The MapScaping article describes its interactive map as using the HIFLD
-        # electric power transmission dataset; this component renders the public
-        # ArcGIS line feature layer directly, without embedding the MapScaping page.
-        st.components.v1.html(
-            r"""
-            <!doctype html>
-            <html lang="en">
-            <head>
-              <meta charset="utf-8">
-              <meta name="viewport" content="width=device-width, initial-scale=1">
-              <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-              <style>
-                html, body { margin:0; padding:0; width:100%; height:100%; overflow:hidden; font-family:Arial,sans-serif; }
-                #map { width:100%; height:650px; background:#e9eff2; border:1px solid #d6dce2; border-radius:10px; }
-                .leaflet-container { font:12px Arial,sans-serif; }
-                .map-toolbar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 12px; background:rgba(255,255,255,.97); border:1px solid #d8dee6; border-radius:9px; box-shadow:0 2px 12px rgba(16,30,54,.16); max-width:min(760px, calc(100vw - 72px)); }
-                .map-toolbar .map-title { font-size:13px; font-weight:700; letter-spacing:.04em; color:#17263f; margin-right:4px; white-space:nowrap; }
-                .map-toolbar input, .map-toolbar select { height:34px; border:1px solid #cbd3dd; border-radius:6px; padding:0 9px; color:#18263d; background:#fff; font-size:12px; min-width:120px; }
-                .map-toolbar input { width:220px; min-width:150px; }
-                .map-toolbar button { height:34px; border:0; border-radius:6px; padding:0 12px; background:#c8102e; color:#fff; font-weight:700; cursor:pointer; }
-                .map-toolbar button.secondary { background:#263c60; }
-                .map-toolbar button:hover { filter:brightness(.94); }
-                .map-legend { background:rgba(255,255,255,.96); padding:10px 12px; border:1px solid #d8dee6; border-radius:8px; color:#263448; box-shadow:0 2px 10px rgba(16,30,54,.12); line-height:1.65; }
-                .map-legend .legend-title { font-weight:700; font-size:11px; letter-spacing:.04em; margin-bottom:4px; }
-                .legend-line { display:inline-block; width:19px; height:0; border-top:4px solid; margin-right:7px; vertical-align:middle; }
-                .map-status { color:#43536a; font-size:11px; padding:4px 7px; background:rgba(255,255,255,.9); border-radius:5px; }
-                .leaflet-popup-content { line-height:1.55; min-width:210px; }
-                .popup-title { font-weight:700; color:#17263f; font-size:13px; margin-bottom:5px; }
-                .popup-grid { display:grid; grid-template-columns:112px 1fr; gap:3px 8px; }
-                .popup-key { color:#66758a; }
-                .popup-val { color:#1f2c40; font-weight:600; overflow-wrap:anywhere; }
-                @media (max-width:700px) {
-                  #map { height:590px; }
-                  .map-toolbar { max-width:calc(100vw - 58px); }
-                  .map-toolbar .map-title { width:100%; }
-                  .map-toolbar input { width:100%; flex:1 1 100%; }
-                  .map-toolbar select { flex:1 1 170px; }
-                }
-              </style>
-            </head>
-            <body>
-              <div id="map"></div>
-              <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-              <script src="https://unpkg.com/esri-leaflet@3.0.19/dist/esri-leaflet.js"></script>
-              <script>
-                (function () {
-                  const layerUrl = 'https://services2.arcgis.com/FiaPA4ga0iQKduv3/arcgis/rest/services/US_Electric_Power_Transmission_Lines/FeatureServer/0';
-                  const map = L.map('map', { zoomControl:true, preferCanvas:true }).setView([39.0, -98.0], 4);
-
-                  const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                    maxZoom:19,
-                    attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors | Transmission data: HIFLD-derived ArcGIS feature layer'
-                  });
-                  // Use OpenStreetMap as the default basemap. CARTO raster tiles now
-                  // require an API key, so this standalone map intentionally does not
-                  // request CARTO tiles or display a CARTO basemap option.
-                  const satellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-                    maxZoom:19,
-                    attribution:'Tiles &copy; Esri'
-                  });
-                  const topo = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}', {
-                    maxZoom:19,
-                    attribution:'Tiles &copy; Esri'
-                  });
-                  osm.addTo(map);
-                  L.control.layers({ 'OpenStreetMap':osm, 'Satellite':satellite, 'Topographic':topo }, null, {collapsed:true, position:'topleft'}).addTo(map);
-                  L.control.scale({ imperial:true, metric:true, position:'bottomleft' }).addTo(map);
-
-                  const toolbar = L.control({ position:'topright' });
-                  toolbar.onAdd = function () {
-                    const div = L.DomUtil.create('div', 'map-toolbar');
-                    div.innerHTML = `
-                      <span class="map-title">TRANSMISSION LINE EXPLORER</span>
-                      <input id="placeSearch" type="search" placeholder="Search address, city, ZIP or place" aria-label="Search location">
-                      <button id="searchButton" type="button">Search</button>
-                      <select id="voltageFilter" aria-label="Filter by voltage class">
-                        <option value="1=1">All voltage classes</option>
-                        <option value="VOLTAGE > 100">High voltage (&gt;100 kV)</option>
-                        <option value="VOLTAGE >= 35 AND VOLTAGE <= 100">Sub-transmission (35–100 kV)</option>
-                        <option value="VOLTAGE < 35">Distribution (&lt;35 kV)</option>
-                        <option value="VOLTAGE IS NULL">Unknown / other</option>
-                      </select>
-                      <button id="locateButton" type="button" class="secondary">My location</button>
-                      <span id="mapStatus" class="map-status">Loading transmission lines…</span>
-                    `;
-                    L.DomEvent.disableClickPropagation(div);
-                    L.DomEvent.disableScrollPropagation(div);
-                    return div;
-                  };
-                  toolbar.addTo(map);
-
-                  const legend = L.control({ position:'bottomright' });
-                  legend.onAdd = function () {
-                    const div = L.DomUtil.create('div', 'map-legend');
-                    div.innerHTML = `
-                      <div class="legend-title">VOLTAGE CLASS</div>
-                      <div><span class="legend-line" style="border-color:#c8102e"></span>High voltage (&gt;100 kV)</div>
-                      <div><span class="legend-line" style="border-color:#f28c28"></span>Sub-transmission (35–100 kV)</div>
-                      <div><span class="legend-line" style="border-color:#24a36b"></span>Distribution (&lt;35 kV)</div>
-                      <div><span class="legend-line" style="border-color:#9aa3af"></span>Unknown / other</div>
-                    `;
-                    return div;
-                  };
-                  legend.addTo(map);
-
-                  const fields = ['OBJECTID_1','ID','TYPE','STATUS','SOURCE','SOURCEDATE','VAL_METHOD','VAL_DATE','OWNER','VOLTAGE','VOLT_CLASS','INFERRED','SUB_1','SUB_2'];
-                  function voltageColor(props) {
-                    const value = props.VOLTAGE;
-                    if (value === null || value === undefined || value === '') return '#9aa3af';
-                    const v = Number(value);
-                    if (!Number.isFinite(v)) return '#9aa3af';
-                    if (v > 100) return '#c8102e';
-                    if (v >= 35) return '#f28c28';
-                    return '#24a36b';
-                  }
-                  function safe(value) {
-                    return String(value === null || value === undefined || value === '' ? 'Not recorded' : value)
-                      .replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-                  }
-                  function popup(feature) {
-                    const p = feature.properties || {};
-                    const name = p.ID ? `Transmission line ${p.ID}` : 'Transmission line';
-                    const rows = [
-                      ['Voltage', p.VOLTAGE === null || p.VOLTAGE === undefined ? 'Not recorded' : `${p.VOLTAGE} kV`],
-                      ['Voltage class', p.VOLT_CLASS],
-                      ['From substation', p.SUB_1],
-                      ['To substation', p.SUB_2],
-                      ['Owner / operator', p.OWNER],
-                      ['Line type', p.TYPE],
-                      ['Operational status', p.STATUS],
-                      ['Data source', p.SOURCE],
-                      ['Validation method', p.VAL_METHOD],
-                      ['Validation date', p.VAL_DATE],
-                      ['Source date', p.SOURCEDATE],
-                      ['Inferred attribute', p.INFERRED]
-                    ];
-                    return `<div class="popup-title">${safe(name)}</div><div class="popup-grid">${rows.map(r => `<span class="popup-key">${safe(r[0])}</span><span class="popup-val">${safe(r[1])}</span>`).join('')}</div>`;
-                  }
-
-                  const lineLayer = L.esri.featureLayer({
-                    url: layerUrl,
-                    where: '1=1',
-                    fields: fields,
-                    simplifyFactor: 0.5,
-                    precision: 5,
-                    style: function (feature) {
-                      const color = voltageColor(feature.properties || {});
-                      return { color:color, weight:1.5, opacity:0.86, lineCap:'round', lineJoin:'round' };
-                    },
-                    onEachFeature: function (feature, layer) {
-                      layer.bindPopup(popup(feature), { maxWidth:340 });
-                    }
-                  });
-                  lineLayer.on('loading', function () {
-                    const el = document.getElementById('mapStatus');
-                    if (el) el.textContent = 'Loading transmission lines in this view…';
-                  });
-                  lineLayer.on('load', function () {
-                    const el = document.getElementById('mapStatus');
-                    if (el) {
-                      let n = 0;
-                      lineLayer.eachFeature(function () { n += 1; });
-                      el.textContent = `${n.toLocaleString()} line features loaded in view`;
-                    }
-                  });
-                  lineLayer.on('requesterror', function () {
-                    const el = document.getElementById('mapStatus');
-                    if (el) el.textContent = 'Transmission line service could not be reached';
-                  });
-                  lineLayer.addTo(map);
-
-                  function searchLocation() {
-                    const input = document.getElementById('placeSearch');
-                    const query = input.value.trim();
-                    const status = document.getElementById('mapStatus');
-                    if (!query) { status.textContent = 'Enter an address, city or ZIP'; return; }
-                    status.textContent = 'Searching location…';
-                    const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=us&q=' + encodeURIComponent(query);
-                    fetch(url, { headers: { 'Accept':'application/json' } })
-                      .then(response => { if (!response.ok) throw new Error('Search service unavailable'); return response.json(); })
-                      .then(results => {
-                        if (!results.length) { status.textContent = 'No matching U.S. location found'; return; }
-                        const item = results[0];
-                        map.setView([Number(item.lat), Number(item.lon)], 10);
-                        status.textContent = 'Centered on ' + (item.name || query);
-                      })
-                      .catch(() => { status.textContent = 'Location search unavailable; try a city or ZIP'; });
-                  }
-                  document.getElementById('searchButton').addEventListener('click', searchLocation);
-                  document.getElementById('placeSearch').addEventListener('keydown', function (event) {
-                    if (event.key === 'Enter') searchLocation();
-                  });
-                  document.getElementById('voltageFilter').addEventListener('change', function (event) {
-                    const status = document.getElementById('mapStatus');
-                    status.textContent = 'Applying voltage filter…';
-                    lineLayer.setWhere(event.target.value);
-                  });
-                  document.getElementById('locateButton').addEventListener('click', function () {
-                    const status = document.getElementById('mapStatus');
-                    if (!navigator.geolocation) { status.textContent = 'Location is not supported in this browser'; return; }
-                    status.textContent = 'Finding your location…';
-                    navigator.geolocation.getCurrentPosition(
-                      pos => { map.setView([pos.coords.latitude, pos.coords.longitude], 10); status.textContent = 'Centered on your location'; },
-                      () => { status.textContent = 'Location permission was not available'; },
-                      { enableHighAccuracy:false, timeout:10000, maximumAge:60000 }
-                    );
-                  });
-                  setTimeout(() => map.invalidateSize(), 250);
-                  window.addEventListener('resize', () => map.invalidateSize());
-                })();
-              </script>
-            </body>
-            </html>
-            """,
-            height=665,
-            scrolling=False,
-        )
-        st.caption(
-            "Standalone transmission-line map using the HIFLD-derived ArcGIS feature layer referenced by MapScaping. "
-            "It displays reported line geometry and attributes; voltage labels and source records may be incomplete or outdated. "
-            "This is a screening reference and does not establish available transfer capacity or interconnection rights."
-        )
-
-    if _g_tool == "ERCOT bus & substation registry":
-        # ERCOT nodal workspace is an isolated companion module. It is rendered only
-        # inside SIGNAL G, so the other SIGNAL sections and existing G features remain
-        # unchanged. Keep the module file beside app.py in the GitHub repository.
-        st.markdown('<div class="section-title">ERCOT Bus, Substation & Nodal Intelligence</div>', unsafe_allow_html=True)
-        st.caption(
-            "Search the ERCOT settlement-point registry, resolve bus and substation names, "
-            "review voltage, load zone, hubs and resource nodes, then connect selected buses "
-            "to uploaded LMP history or the available ERCOT DAM retrieval path."
-        )
-        try:
-            from ercot_nodal_module import render_ercot_nodal_workspace
-            with st.container(key="ercot_nodal_workspace"):
-                render_ercot_nodal_workspace()
-        except Exception as _ercot_nodal_error:
-            st.error(f"ERCOT nodal workspace could not be loaded: {_ercot_nodal_error}")
-            st.caption(
-                "Check that ercot_nodal_module.py is uploaded beside app.py and that the "
-                "existing requirements are installed. The rest of Sunstripe SELECT remains available."
-            )
-
-    if _g_tool == "Upload an LMP file":
-        st.markdown('<div class="section-title">Historical nodal price intelligence</div>', unsafe_allow_html=True)
-        st.caption(
-            "Upload actual day-ahead or real-time LMP data from an ISO/RTO or another authorized source. "
-            "This workspace does not invent prices or claim a live market connection."
-        )
-        lmp_upload = st.file_uploader(
-            "Upload nodal / LMP history (CSV or Excel)",
-            type=["csv", "xlsx", "xls"],
-            key="signal_lmp_history_upload",
-            help="Include a timestamp/interval column and a numeric LMP or price column. A node column is optional.",
-        )
-        if lmp_upload is not None:
-            try:
-                lmp_data = _read_signal_table(lmp_upload)
-                if lmp_data.empty:
-                    st.warning("The uploaded market-price file is empty.")
-                else:
-                    _lmp_date_candidates = [c for c in lmp_data.columns if any(k in column_key(c) for k in ["datetime", "timestamp", "intervalending", "settlementdate", "date", "time"])]
-                    _lmp_price_candidates = [c for c in lmp_data.columns if any(k in column_key(c) for k in ["lmp", "price", "smp", "settlementpointprice"])]
-                    _lmp_date_default = _lmp_date_candidates[0] if _lmp_date_candidates else lmp_data.columns[0]
-                    _lmp_date_col = st.selectbox("Timestamp / date column", list(lmp_data.columns), index=list(lmp_data.columns).index(_lmp_date_default), key="signal_lmp_date_col")
-                    _lmp_price_default = _lmp_price_candidates[0] if _lmp_price_candidates else (lmp_data.columns[1] if len(lmp_data.columns) > 1 else lmp_data.columns[0])
-                    _lmp_price_col = st.selectbox("LMP / price column", list(lmp_data.columns), index=list(lmp_data.columns).index(_lmp_price_default), key="signal_lmp_price_col")
-                    _lmp_node_candidates = [c for c in lmp_data.columns if any(k in column_key(c) for k in ["settlementpoint", "pricingnode", "pnode", "node", "location", "hub", "bus"])]
-                    _lmp_work = lmp_data.copy()
-                    _lmp_work["_timestamp"] = pd.to_datetime(_lmp_work[_lmp_date_col], errors="coerce", utc=True)
-                    _lmp_work["_price"] = pd.to_numeric(_lmp_work[_lmp_price_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
-                    _lmp_work = _lmp_work.dropna(subset=["_timestamp", "_price"]).sort_values("_timestamp")
-                    if _lmp_work.empty:
-                        st.warning("No valid timestamp and numeric price records were found. Check your selected columns and file format.")
-                    else:
-                        if _lmp_node_candidates:
-                            _lmp_node_col = st.selectbox("Node / location filter (optional)", ["All nodes"] + _lmp_node_candidates, key="signal_lmp_node_col")
-                            if _lmp_node_col != "All nodes":
-                                _lmp_node_values = sorted(_lmp_work[_lmp_node_col].dropna().astype(str).unique().tolist())
-                                if _lmp_node_values:
-                                    _selected_lmp_node = st.selectbox("Select node", _lmp_node_values[:2000], key="signal_lmp_node_value")
-                                    _lmp_work = _lmp_work[_lmp_work[_lmp_node_col].astype(str) == _selected_lmp_node]
-                        if not _lmp_work.empty:
-                            _lm1, _lm2, _lm3, _lm4, _lm5, _lm6 = st.columns(6)
-                            _lm1.metric("Price intervals", f"{len(_lmp_work):,}")
-                            _lm2.metric("Average LMP", f"${_lmp_work['_price'].mean():,.2f}/MWh")
-                            _lm3.metric("Maximum LMP", f"${_lmp_work['_price'].max():,.2f}/MWh")
-                            _lm4.metric("Minimum LMP", f"${_lmp_work['_price'].min():,.2f}/MWh")
-                            _lm5.metric("Negative-price intervals", f"{(_lmp_work['_price'] < 0).sum():,}")
-                            _lm6.metric("Price volatility (σ)", f"${_lmp_work['_price'].std():,.2f}/MWh" if len(_lmp_work) > 1 else "Not enough data")
-                            _lmp_fig = px.line(_lmp_work, x="_timestamp", y="_price", title="Uploaded historical LMP", labels={"_timestamp": "Timestamp (UTC)", "_price": "LMP ($/MWh)"})
-                            _lmp_fig = style_chart(_lmp_fig)
-                            st.plotly_chart(_lmp_fig, use_container_width=True, key="signal_lmp_uploaded_chart")
-                            st.caption("Statistics describe only the uploaded records and selected node. They are historical observations, not a forecast or a BESS revenue guarantee.")
-                            st.download_button("Download cleaned LMP records", data=_lmp_work[['_timestamp', '_price']].rename(columns={'_timestamp': 'timestamp_utc', '_price': 'lmp_usd_per_mwh'}).to_csv(index=False).encode('utf-8'), file_name="sunstripe_cleaned_lmp.csv", mime="text/csv", key="signal_lmp_download")
-
-                            _component_cols = [c for c in lmp_data.columns if c not in {_lmp_date_col, _lmp_price_col} and any(k in column_key(c) for k in ["congestion", "losscomponent", "congestioncomponent", "mcc", "mcl"])]
-                            if _component_cols:
-                                _component_data = _lmp_work[["_timestamp"] + _component_cols].copy()
-                                for _component_col in _component_cols:
-                                    _component_data[_component_col] = pd.to_numeric(_component_data[_component_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
-                                _component_long = _component_data.melt(id_vars=["_timestamp"], value_vars=_component_cols, var_name="Component", value_name="$/MWh").dropna(subset=["$/MWh"])
-                                if not _component_long.empty:
-                                    st.markdown("### Congestion and loss components")
-                                    _component_fig = px.line(_component_long, x="_timestamp", y="$/MWh", color="Component", title="Uploaded congestion / loss components")
-                                    _component_fig = style_chart(_component_fig)
-                                    st.plotly_chart(_component_fig, use_container_width=True, key="signal_lmp_components_chart")
-                            else:
-                                st.caption("Separate congestion/loss analysis will appear when the uploaded source includes component columns such as congestion or loss components / MCC / MCL.")
-
-                            st.markdown("### BESS arbitrage spread benchmark")
-                            st.caption("A simple daily price-spread screen using the uploaded prices. It is not optimized dispatch and excludes degradation, fees, charging constraints, outages, ancillary services and network limits.")
-                            _bess_c1, _bess_c2, _bess_c3 = st.columns(3)
-                            _bess_power_mw = _bess_c1.number_input("BESS power (MW)", min_value=1.0, max_value=2000.0, value=100.0, step=10.0, key="signal_bess_power_mw")
-                            _bess_duration_h = _bess_c2.selectbox("Storage duration", [2, 4], index=1, format_func=lambda value: f"{value}-hour", key="signal_bess_duration_hours")
-                            _bess_rte_pct = _bess_c3.slider("Round-trip efficiency (%)", min_value=60, max_value=100, value=88, step=1, key="signal_bess_rte_pct")
-                            _unique_times = _lmp_work["_timestamp"].drop_duplicates().sort_values()
-                            _interval_hours_series = _unique_times.diff().dt.total_seconds().div(3600)
-                            _valid_intervals = _interval_hours_series[(_interval_hours_series > 0) & (_interval_hours_series <= 2)]
-                            _interval_hours = float(_valid_intervals.median()) if not _valid_intervals.empty else 1.0
-                            _intervals_per_leg = max(1, int(np.ceil(float(_bess_duration_h) / _interval_hours)))
-                            _daily_spread_results = []
-                            for _day, _day_prices in _lmp_work.groupby(_lmp_work["_timestamp"].dt.date):
-                                _day_prices = _day_prices[["_timestamp", "_price"]].drop_duplicates(subset=["_timestamp"]).sort_values("_timestamp")
-                                if len(_day_prices) < 2 * _intervals_per_leg:
-                                    continue
-                                _ordered_prices = _day_prices.sort_values("_price")
-                                _charge_prices = _ordered_prices.head(_intervals_per_leg)["_price"]
-                                _discharge_prices = _ordered_prices.tail(_intervals_per_leg)["_price"]
-                                _margin = float(_bess_power_mw * _interval_hours * ((_bess_rte_pct / 100.0) * _discharge_prices.sum() - _charge_prices.sum()))
-                                _daily_spread_results.append({"Date": pd.Timestamp(_day), "Gross spread margin ($)": _margin})
-                            if _daily_spread_results:
-                                _spread_df = pd.DataFrame(_daily_spread_results)
-                                _bs1, _bs2, _bs3 = st.columns(3)
-                                _bs1.metric("Days analyzed", f"{len(_spread_df):,}")
-                                _bs2.metric("Mean daily spread margin", f"${_spread_df['Gross spread margin ($)'].mean():,.0f}")
-                                _bs3.metric("Total observed-period spread margin", f"${_spread_df['Gross spread margin ($)'].sum():,.0f}")
-                                _spread_fig = px.bar(_spread_df, x="Date", y="Gross spread margin ($)", title=f"Daily spread margin benchmark · {int(_bess_duration_h)}h / {_bess_power_mw:g} MW")
-                                _spread_fig = style_chart(_spread_fig)
-                                st.plotly_chart(_spread_fig, use_container_width=True, key="signal_bess_spread_benchmark_chart")
-                                st.caption("The calculation selects the lowest and highest price intervals within each day, so it is an indicative spread screen rather than a feasible dispatch schedule or forecast revenue. Check the source's time interval and price units before using the output.")
-                            else:
-                                st.info("There are not enough distinct price intervals per day to evaluate the selected storage duration.")
-            except Exception as exc:
-                st.error(f"Could not read the uploaded LMP file: {exc}")
-
-    if _g_tool == "Upload curtailment data":
-        st.markdown('<div class="section-title">Renewable curtailment intelligence</div>', unsafe_allow_html=True)
-        st.caption("Upload historical wind/solar generation and curtailment records to quantify curtailed output and identify periods worth further BESS assessment. This does not infer curtailment when it is absent from the source.")
-        curtailment_upload = st.file_uploader(
-            "Upload curtailment / generation history (CSV or Excel)",
-            type=["csv", "xlsx", "xls"],
-            key="signal_curtailment_upload",
-            help="Include timestamp plus a curtailment MW or MWh column. Actual and potential generation columns are useful for context.",
-        )
-        if curtailment_upload is not None:
-            try:
-                curtailment_data = _read_signal_table(curtailment_upload)
-                if curtailment_data.empty:
-                    st.warning("The uploaded curtailment file is empty.")
-                else:
-                    _curt_date_candidates = [c for c in curtailment_data.columns if any(k in column_key(c) for k in ["datetime", "timestamp", "intervalending", "date", "time", "period"])]
-                    _curt_date_default = _curt_date_candidates[0] if _curt_date_candidates else curtailment_data.columns[0]
-                    _curt_date_col = st.selectbox("Curtailment timestamp / date column", list(curtailment_data.columns), index=list(curtailment_data.columns).index(_curt_date_default), key="signal_curtailment_date_col")
-                    _curt_numeric_candidates = []
-                    for _curt_col in curtailment_data.columns:
-                        if _curt_col == _curt_date_col:
-                            continue
-                        _curt_numeric_values = pd.to_numeric(curtailment_data[_curt_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
-                        if _curt_numeric_values.notna().any():
-                            _curt_numeric_candidates.append(_curt_col)
-                    _curt_named_candidates = [c for c in _curt_numeric_candidates if any(k in column_key(c) for k in ["curtail", "spill", "constrainedenergy", "lostgeneration"])]
-                    if not _curt_numeric_candidates:
-                        st.warning("No numeric curtailment or generation column was detected in the uploaded file.")
-                    else:
-                        _curt_value_default = _curt_named_candidates[0] if _curt_named_candidates else _curt_numeric_candidates[0]
-                        _curt_value_col = st.selectbox("Curtailment value column", _curt_numeric_candidates, index=_curt_numeric_candidates.index(_curt_value_default), key="signal_curtailment_value_col")
-                        _curt_work = curtailment_data.copy()
-                        _curt_work["_timestamp"] = pd.to_datetime(_curt_work[_curt_date_col], errors="coerce", utc=True)
-                        _curt_work["_curtailed_value"] = pd.to_numeric(_curt_work[_curt_value_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
-                        _curt_work = _curt_work.dropna(subset=["_timestamp", "_curtailed_value"]).sort_values("_timestamp")
-                        if _curt_work.empty:
-                            st.warning("No valid dated curtailment values were found. Check the selected columns.")
-                        else:
-                            _cu1, _cu2, _cu3 = st.columns(3)
-                            _cu1.metric("Valid records", f"{len(_curt_work):,}")
-                            _cu2.metric("Sum of reported values", f"{_curt_work['_curtailed_value'].sum():,.2f}")
-                            _cu3.metric("Intervals with positive values", f"{(_curt_work['_curtailed_value'] > 0).sum():,}")
-                            _curt_fig = px.line(_curt_work, x="_timestamp", y="_curtailed_value", title=f"Uploaded curtailment series · {_curt_value_col}", labels={"_timestamp": "Timestamp (UTC)", "_curtailed_value": str(_curt_value_col)})
-                            _curt_fig = style_chart(_curt_fig)
-                            st.plotly_chart(_curt_fig, use_container_width=True, key="signal_curtailment_history_chart")
-                            st.caption("The sum retains the unit of the selected source column. Confirm whether it represents MW, MWh or another measure and whether values are actual curtailment before using it for storage sizing.")
-                            st.download_button("Download cleaned curtailment records", data=_curt_work[["_timestamp", "_curtailed_value"]].rename(columns={"_timestamp": "timestamp_utc", "_curtailed_value": "curtailment_value"}).to_csv(index=False).encode("utf-8"), file_name="sunstripe_cleaned_curtailment.csv", mime="text/csv", key="signal_curtailment_download")
-            except Exception as exc:
-                st.error(f"Could not read the uploaded curtailment file: {exc}")
-
-
-# ============================================================
-# SIGNAL I — INTERCONNECTION OPPORTUNITIES
-# ============================================================
-if selected_signal == "I":
-    st.markdown('<div class="section-title">I | Interconnection</div>', unsafe_allow_html=True)
-    st.caption("Size your project against this site, then see every interconnection request around it.")
-    from signal_interconnection import render_signal_i
-    from signal_site_ui import get_active_site
-    render_signal_i(get_active_site(), get_due_diligence())
-
-    st.markdown('<div class="section-title">3 · Market tools</div>', unsafe_allow_html=True)
-    _i_tool = st.radio(
-        "Market tools",
-        ["Hide", "Show ISO / utility tools (POI heatmaps, statewide ERCOT queue, Duke DEC / DEP studies)"],
-        horizontal=True, label_visibility="collapsed", key="signal_i_more_tool",
-    )
-    if _i_tool != "Hide":
-        # Default the market to the one serving the active site (only until the user picks another).
-        _i_dd = get_due_diligence()
-        _i_state = ((_i_dd or {}).get("location") or {}).get("state_code")
-        _i_default = {"TX": "ERCOT", "NC": "DEC | Duke Energy Carolinas", "SC": "DEC | Duke Energy Carolinas",
-                      "CA": "CAISO", "NY": "NYISO", "PA": "PJM", "NJ": "PJM", "MD": "PJM", "VA": "PJM", "OH": "PJM",
-                      "WV": "PJM", "DE": "PJM", "KS": "SPP", "OK": "SPP", "NE": "SPP", "MN": "MISO", "IA": "MISO",
-                      "WI": "MISO", "IN": "MISO", "MI": "MISO", "LA": "MISO", "AR": "MISO", "MS": "MISO",
-                      "ME": "ISO New England", "NH": "ISO New England", "VT": "ISO New England", "MA": "ISO New England",
-                      "RI": "ISO New England", "CT": "ISO New England"}.get(_i_state)
-        if _i_default and st.session_state.get("signal_i_market_for_state") != _i_state:
-            st.session_state["signal_selected_iso"] = _i_default
-            st.session_state["signal_i_market_for_state"] = _i_state
-
-        _iso_rto_options = [
-            "ERCOT", "MISO", "PJM", "SPP", "CAISO", "NYISO", "ISO New England",
-            "DEC | Duke Energy Carolinas", "DEP | Duke Energy Progress",
-        ]
-        if st.session_state.get("signal_selected_iso") == "ISO-NE":
-            st.session_state["signal_selected_iso"] = "ISO New England"
-
-        if st.session_state.get("signal_selected_iso") not in _iso_rto_options:
-            st.session_state["signal_selected_iso"] = "MISO"
-        selected_iso = st.selectbox(
-            "Select market / utility",
-            _iso_rto_options,
-            key="signal_selected_iso",
-            help="Choose an ISO/RTO, or select DEC / DEP to open Duke Energy's utility specific POI heatmap.",
-        )
-        _iso_key = re.sub(r"[^a-z0-9]+", "_", selected_iso.lower()).strip("_")
-        st.markdown(f"### {selected_iso} interconnection overview")
-
-        if selected_iso == "MISO":
-            st.markdown("#### MISO POI capacity heatmap")
-            st.markdown(
-                "Explore the POI map to screen candidate connection points. The map includes a requested MW input, "
-                "voltage and POI filters, capacity shading, and an analysis summary for monitored facilities."
-            )
-            _poi_map_url = "https://cloud.cartovista.com/miso/ferc/poi-analysis-map"
-            try:
-                st.components.v1.iframe(_poi_map_url, height=720, scrolling=True)
-            except Exception:
-                st.warning("The POI map could not be embedded in this session. Open it directly using the link below.")
-            st.markdown(f"[Open the MISO POI analysis map in a new tab]({_poi_map_url})")
-
-            with st.expander("How to read the POI heatmap", expanded=True):
-                _poi_col1, _poi_col2, _poi_col3 = st.columns(3)
-                with _poi_col1:
-                    st.markdown("**1. Set the project scenario**")
-                    st.write("Enter a proposed MW request and select the voltage level where applicable. Use the POI filter to focus the analysis on a candidate connection point.")
-                with _poi_col2:
-                    st.markdown("**2. Review capacity and impacts**")
-                    st.write("Check the displayed capacity scale, then inspect monitored facility results such as MW available, DFAX, MW impact, percentage impact, and before/after loading.")
-                with _poi_col3:
-                    st.markdown("**3. Treat results as screening**")
-                    st.write("Areas showing limited or negative modeled capacity deserve deeper review. The result is not an interconnection offer and may not include every system, voltage, or stability constraint.")
-
-            st.markdown("#### MISO active projects in the interconnection queue")
-            st.markdown(
-                "Use the active project map to see how queued projects are distributed across the MISO footprint. "
-                "Project type, fuel type, and study cycle patterns can help identify locations where several proposed resources may share study exposure."
-            )
-            _active_queue_map_url = "https://cloud.cartovista.com/miso/ferc/current-queue-map"
-            try:
-                st.components.v1.iframe(_active_queue_map_url, height=680, scrolling=True)
-            except Exception:
-                st.warning("The active project map could not be embedded in this session. Open it directly using the link below.")
-            st.markdown(f"[Open the MISO active projects map in a new tab]({_active_queue_map_url})")
-            st.markdown(
-                "Official MISO resources: [Interactive queue and project status](https://www.misoenergy.org/planning/resource-utilization/GI_Queue/gi-interactive-queue/) · "
-                "[Generator Interconnection Queue landing page](https://www.misoenergy.org/planning/resource-utilization/GI_Queue/)"
-            )
-
-            st.markdown("#### What to look for in the MISO maps")
-            st.markdown("\n".join([
-                "- **Project clusters:** multiple active projects near the same POI or transmission area can signal shared study exposure; it does not by itself prove congestion.",
-                "- **Compare queue and POI results:** use the active project map for queue context, then test the proposed MW request in the POI map and review modeled facility impacts.",
-                "- **Queue MW is not grid headroom:** requested capacity is not available transmission capacity, and not every queued project will reach commercial operation.",
-                "- **Check the data vintage:** confirm the map/model and study-cycle dates and validate findings against formal MISO studies and the relevant transmission owner."
-            ]))
-            st.caption("MISO's POI map is a screening aid. Results are informational and do not replace formal interconnection studies or utility confirmation.")
-        elif selected_iso == "ERCOT":
-            from signal_interconnection import render_ercotqueue_map
-            from signal_site_ui import get_active_site as _ercot_active_site
-            from signal_interconnection import render_ercot_queue_overview
-            render_ercot_queue_overview(_ercot_active_site(), get_due_diligence())
-            render_ercotqueue_map(_ercot_active_site())
-
-            st.markdown("#### ERCOT capacity changes workbook (optional)")
-
-            _ercot_default_workbook = os.path.join(
-                os.path.dirname(os.path.abspath(__file__)),
-                "ercot_capacity_changes_september_2026.xlsx",
-            )
-            with st.expander("Optional: load an ERCOT Capacity Changes by Fuel Type workbook"):
-                _ercot_uploaded_workbook = st.file_uploader(
-                "ERCOT capacity changes workbook (XLSX)",
-                type=["xlsx", "xls"],
-                key="signal_ercot_capacity_analysis_workbook",
-                help="The bundled September 2026 workbook loads automatically when it is in the same folder as app.py.",
-            )
-
-            _ercot_workbook_bytes = None
-            if _ercot_uploaded_workbook is not None:
-                _ercot_workbook_bytes = _ercot_uploaded_workbook.getvalue()
-            elif os.path.isfile(_ercot_default_workbook):
-                try:
-                    with open(_ercot_default_workbook, "rb") as _ercot_file:
-                        _ercot_workbook_bytes = _ercot_file.read()
-                except OSError as _ercot_file_error:
-                    st.error(f"Could not read the bundled ERCOT workbook: {_ercot_file_error}")
-
-            if _ercot_workbook_bytes is None:
-                st.caption("No capacity-changes workbook loaded, so this optional analysis is skipped. "
-                           "The live queue above already covers planned capacity.")
-            else:
-                try:
-                    _ercot_excel = pd.ExcelFile(io.BytesIO(_ercot_workbook_bytes), engine="openpyxl")
-                    _ercot_sheet_map = {
-                        "Wind Chart": "Wind",
-                        "Solar Chart": "Solar",
-                        "Battery Chart": "Battery",
-                        "Gas-Combined Cycle Chart": "Gas",
-                        "Gas-Other Chart": "Gas",
-                    }
-                    _ercot_parts = []
-                    for _ercot_sheet, _ercot_fuel_label in _ercot_sheet_map.items():
-                        _ercot_part = pd.read_excel(
-                            _ercot_excel,
-                            sheet_name=_ercot_sheet,
-                            usecols="I:R",
-                        )
-                        _ercot_part.columns = [str(_c).strip() for _c in _ercot_part.columns]
-                        _ercot_part = _ercot_part.loc[
-                            _ercot_part["INR"].notna()
-                            & _ercot_part["Project Name"].notna()
-                            & (_ercot_part["INR"].astype(str).str.strip().str.upper() != "INR")
-                        ].copy()
-                        _ercot_part["Fuel"] = _ercot_fuel_label
-                        _ercot_part["Source Sheet"] = _ercot_sheet
-                        _ercot_parts.append(_ercot_part)
-
-                    _ercot_all = pd.concat(_ercot_parts, ignore_index=True)
-                    _ercot_all["INR"] = _ercot_all["INR"].astype(str).str.strip()
-                    _ercot_all["Project Name"] = _ercot_all["Project Name"].astype(str).str.strip()
-                    _ercot_all["County"] = _ercot_all["County"].fillna("Not reported").astype(str).str.strip()
-                    _ercot_all["Technology"] = _ercot_all["Technology"].fillna("Not reported").astype(str).str.strip()
-                    _ercot_all["Capacity (MW)"] = pd.to_numeric(_ercot_all["Capacity (MW)"], errors="coerce")
-                    _ercot_all["Year"] = pd.to_numeric(_ercot_all["Year"], errors="coerce")
-
-                    def _ercot_parse_excel_date(_series):
-                        _numeric_dates = pd.to_numeric(_series, errors="coerce")
-                        _parsed_dates = pd.to_datetime(_series, errors="coerce")
-                        _serial_mask = _numeric_dates.between(20000, 80000)
-                        if _serial_mask.any():
-                            _parsed_dates.loc[_serial_mask] = pd.to_datetime(
-                                _numeric_dates.loc[_serial_mask],
-                                unit="D",
-                                origin="1899-12-30",
-                                errors="coerce",
-                            )
-                        return _parsed_dates
-
-                    _ercot_all["Projected COD"] = _ercot_parse_excel_date(_ercot_all["Projected COD"])
-                    _ercot_all["IA Signed"] = _ercot_parse_excel_date(_ercot_all["IA Signed"])
-                    _ercot_all["Capacity (MW)"] = _ercot_all["Capacity (MW)"].fillna(0.0)
-                    _ercot_all["Financial Security"] = (
-                        _ercot_all["Financial Security"].fillna("Not reported").astype(str).str.strip()
-                    )
-                    _ercot_all.loc[_ercot_all["Financial Security"].isin(["", "nan", "None"]), "Financial Security"] = "Not reported"
-                    _ercot_all["COD Year"] = _ercot_all["Projected COD"].dt.year
-                    _ercot_all["COD Month"] = _ercot_all["Projected COD"].dt.strftime("%Y-%m")
-                    _ercot_all["Capacity (GW)"] = _ercot_all["Capacity (MW)"] / 1000.0
-
-                    _ercot_fuels = sorted(_ercot_all["Fuel"].dropna().unique().tolist())
-                    _ercot_years = sorted(_ercot_all["COD Year"].dropna().astype(int).unique().tolist())
-                    _ercot_security_options = sorted(_ercot_all["Financial Security"].dropna().unique().tolist())
-                    _ef1, _ef2, _ef3 = st.columns([1.2, 1, 1.2])
-                    with _ef1:
-                        _ercot_selected_fuels = st.multiselect(
-                            "Fuel type",
-                            _ercot_fuels,
-                            default=_ercot_fuels,
-                            key="signal_ercot_capacity_fuel_filter",
-                        )
-                    with _ef2:
-                        _ercot_selected_years = st.multiselect(
-                            "Projected COD year",
-                            _ercot_years,
-                            default=_ercot_years,
-                            key="signal_ercot_capacity_year_filter",
-                        )
-                    with _ef3:
-                        _ercot_selected_security = st.multiselect(
-                            "Financial security",
-                            _ercot_security_options,
-                            default=_ercot_security_options,
-                            key="signal_ercot_capacity_security_filter",
-                        )
-
-                    _ercot_filtered = _ercot_all[
-                        _ercot_all["Fuel"].isin(_ercot_selected_fuels)
-                        & _ercot_all["COD Year"].isin(_ercot_selected_years)
-                        & _ercot_all["Financial Security"].isin(_ercot_selected_security)
-                    ].copy()
-
-                    if _ercot_filtered.empty:
-                        st.info("No records match the current filters. Select at least one fuel type, year and security status.")
-                    else:
-                        _ercot_total_mw = float(_ercot_filtered["Capacity (MW)"].sum())
-                        _ercot_total_projects = int(len(_ercot_filtered))
-                        _ercot_fuel_totals = _ercot_filtered.groupby("Fuel", dropna=False)["Capacity (MW)"].sum().sort_values(ascending=False)
-                        _ercot_top_fuel = str(_ercot_fuel_totals.index[0]) if len(_ercot_fuel_totals) else "Not available"
-                        _ercot_security_yes = int((_ercot_filtered["Financial Security"].str.casefold() == "yes").sum())
-                        _ercot_security_yes_pct = _ercot_security_yes / _ercot_total_projects if _ercot_total_projects else 0
-
-                        _ek1, _ek2, _ek3, _ek4 = st.columns(4)
-                        _ek1.metric("Projects in current view", f"{_ercot_total_projects:,}")
-                        _ek2.metric("Planned capacity in view", f"{_ercot_total_mw / 1000:,.2f} GW")
-                        _ek3.metric("Largest fuel by capacity", _ercot_top_fuel, f"{_ercot_fuel_totals.iloc[0] / 1000:,.2f} GW")
-                        _ek4.metric("Financial security = Yes", f"{_ercot_security_yes:,}", f"{_ercot_security_yes_pct:.1%} of visible projects")
-
-                        st.markdown("##### Capacity mix and projected COD pipeline")
-                        _ec1, _ec2 = st.columns(2)
-                        with _ec1:
-                            _ercot_mix = (
-                                _ercot_filtered.groupby("Fuel", as_index=False)
-                                .agg(**{"Capacity (MW)": ("Capacity (MW)", "sum"), "Projects": ("INR", "count")})
-                                .sort_values("Capacity (MW)", ascending=False)
-                            )
-                            _fig_ercot_mix = px.bar(
-                                _ercot_mix,
-                                x="Fuel",
-                                y="Capacity (MW)",
-                                text="Capacity (MW)",
-                                title="Planned capacity by fuel type",
-                                color="Fuel",
-                                color_discrete_sequence=["#E8392D", "#142B49", "#D99A2B", "#428A91"],
-                                hover_data={"Projects": True, "Capacity (MW)": ":,.2f"},
-                                template="plotly_white",
-                            )
-                            _fig_ercot_mix.update_traces(texttemplate="%{y:,.0f} MW", textposition="outside", cliponaxis=False)
-                            _fig_ercot_mix.update_layout(showlegend=False, yaxis_title="Planned capacity (MW)", xaxis_title="Fuel type", margin=dict(l=10, r=10, t=55, b=10))
-                            st.plotly_chart(_fig_ercot_mix, use_container_width=True)
-
-                        with _ec2:
-                            _ercot_annual = (
-                                _ercot_filtered.dropna(subset=["COD Year"])
-                                .groupby(["COD Year", "Fuel"], as_index=False)
-                                .agg(**{"Capacity (MW)": ("Capacity (MW)", "sum"), "Projects": ("INR", "count")})
-                            )
-                            _ercot_annual["COD Year"] = _ercot_annual["COD Year"].astype(int).astype(str)
-                            _fig_ercot_annual = px.bar(
-                                _ercot_annual,
-                                x="COD Year",
-                                y="Capacity (MW)",
-                                color="Fuel",
-                                barmode="stack",
-                                title="Capacity by projected COD year",
-                                color_discrete_sequence=["#E8392D", "#142B49", "#D99A2B", "#428A91"],
-                                hover_data={"Projects": True, "Capacity (MW)": ":,.2f"},
-                                template="plotly_white",
-                            )
-                            _fig_ercot_annual.update_layout(yaxis_title="Planned capacity (MW)", xaxis_title="Projected COD year", legend_title_text="Fuel", margin=dict(l=10, r=10, t=55, b=10))
-                            st.plotly_chart(_fig_ercot_annual, use_container_width=True)
-
-                        _ercot_monthly = (
-                            _ercot_filtered.dropna(subset=["COD Month"])
-                            .groupby(["COD Month", "Fuel"], as_index=False)
-                            .agg(**{"Capacity (MW)": ("Capacity (MW)", "sum"), "Projects": ("INR", "count")})
-                            .sort_values("COD Month")
-                        )
-                        if not _ercot_monthly.empty:
-                            _fig_ercot_monthly = px.bar(
-                                _ercot_monthly,
-                                x="COD Month",
-                                y="Capacity (MW)",
-                                color="Fuel",
-                                barmode="stack",
-                                title="Monthly planned COD capacity",
-                                color_discrete_sequence=["#E8392D", "#142B49", "#D99A2B", "#428A91"],
-                                hover_data={"Projects": True, "Capacity (MW)": ":,.2f"},
-                                template="plotly_white",
-                            )
-                            _fig_ercot_monthly.update_layout(yaxis_title="Planned capacity (MW)", xaxis_title="Projected COD month", legend_title_text="Fuel", xaxis_tickangle=-45, margin=dict(l=10, r=10, t=55, b=10))
-                            st.plotly_chart(_fig_ercot_monthly, use_container_width=True)
-
-                        _ec3, _ec4 = st.columns(2)
-                        with _ec3:
-                            _ercot_security = (
-                                _ercot_filtered.groupby("Financial Security", as_index=False)
-                                .agg(**{"Projects": ("INR", "count"), "Capacity (MW)": ("Capacity (MW)", "sum")})
-                            )
-                            _fig_ercot_security = px.bar(
-                                _ercot_security,
-                                x="Financial Security",
-                                y="Projects",
-                                color="Financial Security",
-                                text="Projects",
-                                title="Project count by financial security status",
-                                color_discrete_map={"Yes": "#142B49", "No": "#E8392D", "Not reported": "#D99A2B"},
-                                hover_data={"Capacity (MW)": ":,.2f"},
-                                template="plotly_white",
-                            )
-                            _fig_ercot_security.update_layout(showlegend=False, xaxis_title="Financial security recorded", yaxis_title="Projects", margin=dict(l=10, r=10, t=55, b=10))
-                            st.plotly_chart(_fig_ercot_security, use_container_width=True)
-
-                        with _ec4:
-                            _ercot_counties = (
-                                _ercot_filtered.groupby("County", as_index=False)
-                                .agg(**{"Projects": ("INR", "count"), "Capacity (MW)": ("Capacity (MW)", "sum")})
-                                .nlargest(10, "Capacity (MW)")
-                                .sort_values("Capacity (MW)", ascending=True)
-                            )
-                            _fig_ercot_counties = px.bar(
-                                _ercot_counties,
-                                x="Capacity (MW)",
-                                y="County",
-                                orientation="h",
-                                text="Capacity (MW)",
-                                title="Top 10 counties by planned capacity",
-                                color_discrete_sequence=["#E8392D"],
-                                hover_data={"Projects": True, "Capacity (MW)": ":,.2f"},
-                                template="plotly_white",
-                            )
-                            _fig_ercot_counties.update_traces(texttemplate="%{x:,.0f} MW", textposition="outside", cliponaxis=False)
-                            _fig_ercot_counties.update_layout(showlegend=False, xaxis_title="Planned capacity (MW)", yaxis_title="County", margin=dict(l=10, r=60, t=55, b=10))
-                            st.plotly_chart(_fig_ercot_counties, use_container_width=True)
-
-                        st.markdown("##### Key findings from the current selection")
-                        _ercot_insights = []
-                        if _ercot_total_mw > 0 and len(_ercot_fuel_totals):
-                            _ercot_share = float(_ercot_fuel_totals.iloc[0]) / _ercot_total_mw
-                            _ercot_insights.append(
-                                f"**Capacity leader:** {_ercot_top_fuel} represents {_ercot_share:.1%} of planned capacity in the filtered view."
-                            )
-                        _ercot_annual_totals = _ercot_filtered.dropna(subset=["COD Year"]).groupby("COD Year")["Capacity (MW)"].sum()
-                        if len(_ercot_annual_totals):
-                            _ercot_peak_year = int(_ercot_annual_totals.idxmax())
-                            _ercot_insights.append(
-                                f"**Largest projected COD year:** {_ercot_peak_year}, with {_ercot_annual_totals.max() / 1000:,.2f} GW currently listed."
-                            )
-                        _ercot_month_totals = _ercot_filtered.dropna(subset=["COD Month"]).groupby("COD Month")["Capacity (MW)"].sum()
-                        if len(_ercot_month_totals):
-                            _ercot_peak_month = str(_ercot_month_totals.idxmax())
-                            _ercot_insights.append(
-                                f"**Largest projected COD month:** {_ercot_peak_month}, with {_ercot_month_totals.max() / 1000:,.2f} GW currently listed."
-                            )
-                        _ercot_security_no = int((_ercot_filtered["Financial Security"].str.casefold() == "no").sum())
-                        _ercot_insights.append(
-                            f"**Financial security field:** {_ercot_security_yes:,} projects are marked Yes and {_ercot_security_no:,} are marked No in this view; these fields do not establish queue readiness or project viability."
-                        )
-                        st.markdown("\n".join([f"- {item}" for item in _ercot_insights]))
-
-                        _ercot_table_columns = [
-                            "INR", "Project Name", "County", "Fuel", "Technology", "Capacity (MW)",
-                            "Projected COD", "IA Signed", "Financial Security",
-                        ]
-                        _ercot_detail = _ercot_filtered[_ercot_table_columns].sort_values("Capacity (MW)", ascending=False).copy()
-                        for _date_col in ["Projected COD", "IA Signed"]:
-                            _ercot_detail[_date_col] = _ercot_detail[_date_col].dt.strftime("%Y-%m-%d")
-                        st.markdown("##### Project records")
-                        st.caption("Records are sorted by listed capacity. Projected COD is the date in the workbook, not confirmation that a project reached commercial operation.")
-                        st.dataframe(_ercot_detail, use_container_width=True, hide_index=True, height=370)
-                        st.download_button(
-                            "Download filtered ERCOT capacity records (CSV)",
-                            data=_ercot_detail.to_csv(index=False).encode("utf-8"),
-                            file_name="ercot_planned_capacity_filtered.csv",
-                            mime="text/csv",
-                            key="signal_ercot_capacity_download",
-                        )
-
-                    st.warning(
-                        "Interpretation note: this is a September 2026 snapshot of planned capacity. Projected COD dates are projections and may be revised; "
-                        "dates earlier than the current date do not confirm actual operation. Listed project MW is not a measure of available grid headroom, "
-                        "deliverable interconnection capacity or approved transmission service."
-                    )
-                    st.caption(
-                        "Data source: uploaded workbook, sheets Wind Chart, Solar Chart, Battery Chart, Gas Combined Cycle Chart and Gas Other Chart; "
-                        "project fields begin in columns I:R. Four listed records have 0 MW in the source and are retained in project counts."
-                    )
-                except Exception as _ercot_analysis_error:
-                    st.error(f"Could not analyze the ERCOT capacity workbook: {_ercot_analysis_error}")
-                    st.caption("Check that the workbook contains the expected five sheets and the project data columns in I:R.")
-        elif selected_iso.startswith("DEC") or selected_iso.startswith("DEP"):
-            # Native DEC / DEP POI workspace. Real capacity values are only shown
-            # when an authorized study dataset is loaded; no synthetic values are used.
-            from html import escape as _duke_escape
-            from folium.plugins import Fullscreen, MeasureControl
-
-            _duke_code = "DEC" if selected_iso.startswith("DEC") else "DEP"
-            _duke_name = "Duke Energy Carolinas" if _duke_code == "DEC" else "Duke Energy Progress"
-            _duke_default_center = [35.45, -80.85] if _duke_code == "DEC" else [35.72, -78.75]
-            _duke_poi_upload_key = f"signal_duke_poi_upload_{_duke_code}"
-            _duke_constraint_upload_key = f"signal_duke_constraint_upload_{_duke_code}"
-            _duke_coordinate_upload_key = f"signal_duke_coordinate_upload_{_duke_code}"
-
-            # Keep input styling local to this workspace so other SIGNAL sections are unchanged.
-            st.markdown(f"""
-            <style>
-            .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stSelectbox"] div[data-baseweb="select"] > div,
-            .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stNumberInput"] input,
-            .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stTextInput"] input {{
-                background:#fffdfb !important; color:#151515 !important; border-color:#d8d0c9 !important;
-            }}
-            .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stSelectbox"] div[data-baseweb="select"] span {{color:#151515 !important;}}
-            .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stFileUploader"] section {{background:#fffdfb !important;border:1px dashed #cfc5bd !important;}}
-            .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stFileUploader"] section, 
-            .st-key-duke_poi_workspace_{_duke_code.lower()} [data-testid="stFileUploader"] section * {{color:#343039 !important;}}
-            .duke-help-card {{border:1px solid #e7e0db;border-radius:14px;padding:14px 16px;background:#fffdfb;height:100%;}}
-            .duke-help-step {{font-size:11px;letter-spacing:1px;font-weight:800;color:#e8392d;text-transform:uppercase;}}
-            .duke-help-title {{font-size:15px;font-weight:750;color:#111827;margin:5px 0 4px;}}
-            .duke-help-copy {{font-size:13px;line-height:1.5;color:#5e5861;}}
-            .duke-status {{border:1px solid #e7e0db;border-radius:12px;padding:12px 14px;background:#fffdfb;color:#26222a;margin:7px 0 12px;}}
-            .duke-status-title {{font-weight:750;font-size:14px;color:#18151a;margin-bottom:3px;}}
-            .duke-muted {{font-size:12px;color:#6b6570;line-height:1.55;}}
-            </style>
-            """, unsafe_allow_html=True)
-
-            with st.container(key=f"duke_poi_workspace_{_duke_code.lower()}"):
-                st.markdown(
-                    f'''<div style="border:1px solid #e7e0db;border-radius:18px;padding:20px 22px;
-                    background:linear-gradient(125deg,#fffdfb 0%,#f7f3f0 100%);margin:6px 0 15px;
-                    box-shadow:0 8px 24px rgba(5,7,20,.045);">
-                      <div style="font-size:11px;letter-spacing:1.5px;font-weight:800;color:#e8392d;">SUNSTRIPE SELECT · INTERCONNECTION</div>
-                      <div style="font-size:27px;line-height:1.2;font-weight:800;color:#111827;margin-top:6px;">{_duke_code} POI Explorer</div>
-                      <div style="font-size:14px;color:#514b55;margin-top:4px;">{_duke_name}</div>
-                      <div style="font-size:14px;line-height:1.6;color:#5e5861;margin-top:10px;max-width:1000px;">
-                        Explore the utility region, inspect study POIs, compare reported capacity fields, and review monitored facility constraints.
-                        The base map works without a map key. Real study results appear only when source data is provided.
-                      </div>
-                    </div>''',
-                    unsafe_allow_html=True,
-                )
-
-                _duke_step_cols = st.columns(3, gap="medium")
-                _duke_step_specs = [
-                    ("Step 1", "Choose a project", "Select a resource type and enter the intended injection or charging MW."),
-                    ("Step 2", "Explore the map", "Zoom into a POI, click a marker, and use the colour legend to compare the selected study metric."),
-                    ("Step 3", "Verify constraints", "Review the source's scenario, monitored facilities and contingencies before prioritising a site."),
-                ]
-                for _duke_col, (_duke_step, _duke_title, _duke_copy) in zip(_duke_step_cols, _duke_step_specs):
-                    with _duke_col:
-                        st.markdown(
-                            f'<div class="duke-help-card"><div class="duke-help-step">{_duke_step}</div>'
-                            f'<div class="duke-help-title">{_duke_title}</div><div class="duke-help-copy">{_duke_copy}</div></div>',
-                            unsafe_allow_html=True,
-                        )
-
-                def _duke_norm_col(_value):
-                    return re.sub(r"[^a-z0-9]", "", str(_value).lower())
-
-                def _duke_find_col(_frame, _exact=(), _contains=()):
-                    if _frame is None or _frame.empty:
-                        return None
-                    _columns = list(_frame.columns)
-                    _by_norm = {_duke_norm_col(_column): _column for _column in _columns}
-                    for _alias in _exact:
-                        if _duke_norm_col(_alias) in _by_norm:
-                            return _by_norm[_duke_norm_col(_alias)]
-                    for _column in _columns:
-                        _normed = _duke_norm_col(_column)
-                        if any(_duke_norm_col(_term) in _normed for _term in _contains):
-                            return _column
-                    return None
-
-                def _duke_read_uploaded_table(_upload, _sheet_name=None):
-                    _suffix = Path(_upload.name).suffix.lower()
-                    _bytes = _upload.getvalue()
-                    if _suffix == ".csv":
-                        return pd.read_csv(io.BytesIO(_bytes))
-                    if _suffix in {".xlsx", ".xls"}:
-                        _sheets = pd.read_excel(io.BytesIO(_bytes), sheet_name=None)
-                        if not _sheets:
-                            raise ValueError("The workbook has no readable worksheets.")
-                        if _sheet_name in _sheets:
-                            return _sheets[_sheet_name].copy()
-                        _first = next(iter(_sheets))
-                        return _sheets[_first].copy()
-                    raise ValueError("Use CSV or Excel for tabular data.")
-
-                _duke_df = None
-                _duke_constraints_df = None
-                _duke_load_error = None
-                _duke_poi_geojson = None
-                _duke_workbook_sheets = {}
-                _duke_coord_lookup_df = None
-
-                _duke_expand_load = bool(st.session_state.get(_duke_poi_upload_key))
-                with st.expander("Load or update official POI study data", expanded=_duke_expand_load):
-                    st.markdown(
-                        '<div class="duke-status"><div class="duke-status-title">No map key required</div>'
-                        '<div class="duke-muted">This upload is for the study data, not an API key. A base map alone cannot show Duke study capacity. '
-                        'Use an authorized POI export containing scenario values and geographic coordinates, or provide a separate coordinate lookup file.</div></div>',
-                        unsafe_allow_html=True,
-                    )
-                    _duke_poi_upload = st.file_uploader(
-                        "POI study data", type=["csv", "xlsx", "xls", "geojson", "json"],
-                        key=_duke_poi_upload_key,
-                        help="A GeoJSON with point geometries or a table with latitude and longitude is the most direct format.",
-                    )
-
-                    if _duke_poi_upload is not None:
-                        try:
-                            _duke_suffix = Path(_duke_poi_upload.name).suffix.lower()
-                            if _duke_suffix in {".geojson", ".json"}:
-                                _duke_poi_geojson = json.loads(_duke_poi_upload.getvalue().decode("utf-8-sig"))
-                                _duke_features = _duke_poi_geojson.get("features", []) if isinstance(_duke_poi_geojson, dict) else []
-                                _duke_geo_rows = []
-                                from shapely.geometry import shape as _duke_shape
-                                for _duke_i, _duke_feature in enumerate(_duke_features):
-                                    _duke_row = dict(_duke_feature.get("properties") or {})
-                                    _duke_geometry = _duke_feature.get("geometry")
-                                    if not _duke_geometry:
-                                        continue
-                                    _duke_geom_obj = _duke_shape(_duke_geometry)
-                                    if _duke_geom_obj.is_empty:
-                                        continue
-                                    _duke_point = _duke_geom_obj if _duke_geom_obj.geom_type == "Point" else _duke_geom_obj.representative_point()
-                                    _duke_row["_sunstripe_map_lon"] = float(_duke_point.x)
-                                    _duke_row["_sunstripe_map_lat"] = float(_duke_point.y)
-                                    _duke_row.setdefault("Feature ID", _duke_feature.get("id", _duke_i + 1))
-                                    _duke_geo_rows.append(_duke_row)
-                                _duke_df = pd.DataFrame(_duke_geo_rows)
-                                if _duke_df.empty:
-                                    raise ValueError("No usable features were found in the GeoJSON.")
-                            elif _duke_suffix == ".csv":
-                                _duke_df = pd.read_csv(io.BytesIO(_duke_poi_upload.getvalue()))
-                            else:
-                                _duke_workbook_sheets = pd.read_excel(io.BytesIO(_duke_poi_upload.getvalue()), sheet_name=None)
-                                _duke_sheet_names = list(_duke_workbook_sheets.keys())
-                                if not _duke_sheet_names:
-                                    raise ValueError("The workbook contains no readable worksheets.")
-                                _duke_sheet_norm = lambda _x: _duke_norm_col(_x)
-                                _duke_candidate_sheets = [
-                                    _sheet for _sheet in _duke_sheet_names
-                                    if any(_term in _duke_sheet_norm(_sheet) for _term in ("poi", "bus", "capacity", "heatmap"))
-                                    and "constraint" not in _duke_sheet_norm(_sheet)
-                                ]
-                                _duke_default_sheet = _duke_candidate_sheets[0] if _duke_candidate_sheets else _duke_sheet_names[0]
-                                _duke_poi_sheet = st.selectbox(
-                                    "Worksheet containing POI records", _duke_sheet_names,
-                                    index=_duke_sheet_names.index(_duke_default_sheet), key=f"signal_duke_poi_sheet_{_duke_code}",
-                                )
-                                _duke_df = _duke_workbook_sheets[_duke_poi_sheet].copy()
-                                _duke_constraint_sheets = [
-                                    _sheet for _sheet in _duke_sheet_names
-                                    if "constraint" in _duke_sheet_norm(_sheet) or "monitoredfacility" in _duke_sheet_norm(_sheet)
-                                ]
-                                if _duke_constraint_sheets:
-                                    _duke_constraint_sheet = st.selectbox(
-                                        "Worksheet containing constraints (optional)", _duke_constraint_sheets,
-                                        key=f"signal_duke_constraint_sheet_{_duke_code}",
-                                    )
-                                    _duke_constraints_df = _duke_workbook_sheets[_duke_constraint_sheet].copy()
-                        except Exception as _duke_exc:
-                            _duke_load_error = str(_duke_exc)
-
-                    if _duke_load_error:
-                        st.error(f"Could not read the POI data file: {_duke_load_error}")
-
-                    # If the POI table is not spatial, allow a join to a coordinate lookup keyed by bus or POI.
-                    _duke_pre_lat = _duke_find_col(_duke_df, _exact=("latitude", "lat", "_sunstripe_map_lat"), _contains=("latitude", "latitudedegrees"))
-                    _duke_pre_lon = _duke_find_col(_duke_df, _exact=("longitude", "lon", "lng", "_sunstripe_map_lon"), _contains=("longitude", "longitudedegrees"))
-                    _duke_has_pre_coords = False
-                    if _duke_df is not None and not _duke_df.empty and _duke_pre_lat and _duke_pre_lon:
-                        _duke_pre_lat_values = pd.to_numeric(_duke_df[_duke_pre_lat], errors="coerce")
-                        _duke_pre_lon_values = pd.to_numeric(_duke_df[_duke_pre_lon], errors="coerce")
-                        _duke_has_pre_coords = bool((
-                            _duke_pre_lat_values.between(-90, 90) & _duke_pre_lon_values.between(-180, 180)
-                        ).any())
-                    if _duke_df is not None and not _duke_df.empty and not _duke_has_pre_coords:
-                        st.warning("This POI table has no usable map coordinates. Its study values can still be inspected, but map markers need latitude and longitude or a separate coordinate lookup.")
-                        _duke_coord_upload = st.file_uploader(
-                            "Optional POI coordinate lookup file", type=["csv", "xlsx", "xls"],
-                            key=_duke_coordinate_upload_key,
-                            help="Include a shared identifier such as Bus Number or POI Name plus Latitude and Longitude.",
-                        )
-                        if _duke_coord_upload is not None:
-                            try:
-                                _duke_coord_lookup_df = _duke_read_uploaded_table(_duke_coord_upload)
-                            except Exception as _duke_exc:
-                                st.error(f"Could not read the coordinate lookup: {_duke_exc}")
-
-                    _duke_constraint_upload = st.file_uploader(
-                        "Optional separate monitored facility and contingency table", type=["csv", "xlsx", "xls"],
-                        key=_duke_constraint_upload_key,
-                    )
-                    if _duke_constraint_upload is not None:
-                        try:
-                            _duke_constraints_df = _duke_read_uploaded_table(_duke_constraint_upload)
-                        except Exception as _duke_exc:
-                            st.error(f"Could not read the constraints table: {_duke_exc}")
-
-                    _duke_template = pd.DataFrame(columns=[
-                        "POI Name", "Bus Number", "Voltage (kV)", "Area", "Scenario",
-                        "Available Capacity (MW)", "Minimum Capacity (MW)", "Maximum Capacity (MW)", "Latitude", "Longitude",
-                    ])
-                    _duke_constraints_template = pd.DataFrame(columns=[
-                        "POI Name", "Bus Number", "Monitored Facility", "Contingency",
-                        "Available Capacity (MW)", "DFAX", "Before Loading (%)", "After Loading (%)",
-                    ])
-                    _duke_template_cols = st.columns(2)
-                    _duke_template_cols[0].download_button(
-                        "Download POI column template", data=_duke_template.to_csv(index=False).encode("utf-8"),
-                        file_name=f"{_duke_code.lower()}_poi_data_template.csv", mime="text/csv",
-                        key=f"signal_duke_template_{_duke_code}",
-                    )
-                    _duke_template_cols[1].download_button(
-                        "Download constraints template", data=_duke_constraints_template.to_csv(index=False).encode("utf-8"),
-                        file_name=f"{_duke_code.lower()}_constraints_template.csv", mime="text/csv",
-                        key=f"signal_duke_constraints_template_{_duke_code}",
-                    )
-
-                # Normalise the uploaded tables after the loader UI, keeping raw source fields intact.
-                _duke_lat_col = _duke_find_col(_duke_df, _exact=("latitude", "lat", "_sunstripe_map_lat"), _contains=("latitude", "latitudedegrees"))
-                _duke_lon_col = _duke_find_col(_duke_df, _exact=("longitude", "lon", "lng", "_sunstripe_map_lon"), _contains=("longitude", "longitudedegrees"))
-                _duke_name_col = _duke_find_col(_duke_df, _exact=("POI Name", "POI", "Bus Name", "Bus", "Substation", "Name", "Node", "Point Name", "Feature ID"), _contains=("poiname", "busname", "substationname", "pointofinterconnection"))
-                _duke_scenario_col = _duke_find_col(_duke_df, _exact=("Scenario", "Study Scenario", "Case"), _contains=("scenario", "studycase"))
-                _duke_voltage_col = _duke_find_col(_duke_df, _exact=("kV", "Voltage", "Voltage kV"), _contains=("voltage", "nomkv"))
-                _duke_area_col = _duke_find_col(_duke_df, _exact=("Area", "Zone", "County", "State"), _contains=("area", "zone"))
-                _duke_bus_col = _duke_find_col(_duke_df, _exact=("Bus Number", "Bus No", "Bus ID", "Bus"), _contains=("busnumber", "busid"))
-
-                # Join coordinate lookup on Bus Number first, then POI name, if the main table lacks coordinates.
-                if _duke_df is not None and not _duke_df.empty and not _duke_has_pre_coords and _duke_coord_lookup_df is not None and not _duke_coord_lookup_df.empty:
-                    _duke_coord_lat_col = _duke_find_col(_duke_coord_lookup_df, _exact=("Latitude", "Lat"), _contains=("latitude", "latitudedegrees"))
-                    _duke_coord_lon_col = _duke_find_col(_duke_coord_lookup_df, _exact=("Longitude", "Lon", "Lng"), _contains=("longitude", "longitudedegrees"))
-                    _duke_main_key = _duke_bus_col or _duke_name_col
-                    _duke_coord_key = _duke_find_col(_duke_coord_lookup_df, _exact=("Bus Number", "Bus No", "Bus ID", "POI Name", "POI", "Bus", "Name"), _contains=("busnumber", "busid", "poiname", "busname"))
-                    if _duke_coord_lat_col and _duke_coord_lon_col and _duke_main_key and _duke_coord_key:
-                        _duke_lookup = _duke_coord_lookup_df.copy()
-                        _duke_lookup["_duke_join_key"] = _duke_lookup[_duke_coord_key].astype(str).str.strip().str.casefold()
-                        _duke_lookup = _duke_lookup.drop_duplicates("_duke_join_key").set_index("_duke_join_key")
-                        _duke_df = _duke_df.copy()
-                        _duke_df["_sunstripe_map_lat"] = _duke_df[_duke_main_key].astype(str).str.strip().str.casefold().map(pd.to_numeric(_duke_lookup[_duke_coord_lat_col], errors="coerce"))
-                        _duke_df["_sunstripe_map_lon"] = _duke_df[_duke_main_key].astype(str).str.strip().str.casefold().map(pd.to_numeric(_duke_lookup[_duke_coord_lon_col], errors="coerce"))
-                        _duke_lat_col, _duke_lon_col = "_sunstripe_map_lat", "_sunstripe_map_lon"
-
-                _duke_metric_columns = []
-                _duke_capacity_candidates = []
-                _duke_num_frame = pd.DataFrame()
-                if _duke_df is not None and not _duke_df.empty:
-                    _duke_df = _duke_df.copy().reset_index(drop=True)
-                    if _duke_lat_col and _duke_lon_col:
-                        _duke_df["_sunstripe_map_lat"] = pd.to_numeric(_duke_df[_duke_lat_col], errors="coerce")
-                        _duke_df["_sunstripe_map_lon"] = pd.to_numeric(_duke_df[_duke_lon_col], errors="coerce")
-                    else:
-                        _duke_df["_sunstripe_map_lat"] = np.nan
-                        _duke_df["_sunstripe_map_lon"] = np.nan
-
-                    _duke_valid_coords = _duke_df["_sunstripe_map_lat"].between(-90, 90) & _duke_df["_sunstripe_map_lon"].between(-180, 180)
-                    # Don't let bus IDs, voltage, or coordinates become misleading heatmap metrics.
-                    _duke_exclude_metric_tokens = ("latitude", "longitude", "busnumber", "busid", "objectid", "recordid", "zipcode", "postalcode", "voltage", "nomkv", "year", "month")
-                    _duke_exact_identifier_columns = {"id", "uid", "objectid", "recordid", "facilityid", "projectid", "busid", "busnumber"}
-                    for _duke_col in _duke_df.columns:
-                        _duke_normed = _duke_norm_col(_duke_col)
-                        if _duke_normed.startswith("sunstripe") or _duke_normed in _duke_exact_identifier_columns or any(_token in _duke_normed for _token in _duke_exclude_metric_tokens):
-                            continue
-                        _duke_numeric = pd.to_numeric(_duke_df[_duke_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
-                        if _duke_numeric.notna().sum() >= max(1, int(len(_duke_df) * 0.25)):
-                            _duke_metric_columns.append(_duke_col)
-                            _duke_num_frame[_duke_col] = _duke_numeric
-                    _duke_capacity_candidates = [
-                        _column for _column in _duke_metric_columns
-                        if any(_term in _duke_norm_col(_column) for _term in ("availablecapacity", "availablemw", "mwavailable", "capacitymw", "capacity", "maximumcapacity", "maxcapacity"))
-                    ]
-
-                _duke_metric_default = _duke_capacity_candidates[0] if _duke_capacity_candidates else (_duke_metric_columns[0] if _duke_metric_columns else None)
-
-                with st.container():
-                    _duke_resource_col, _duke_mw_col = st.columns([1.2, 1], gap="medium")
-                    with _duke_resource_col:
-                        _duke_resource = st.selectbox(
-                            "Resource type", ["Solar generation", "Wind generation", "Battery storage"],
-                            key=f"signal_duke_resource_{_duke_code}",
-                            help="For a battery, compare export and charging study cases separately when both are available in the source data.",
-                        )
-                    with _duke_mw_col:
-                        _duke_injection_mw = st.number_input(
-                            "Project injection or charging size (MW)", min_value=0.0, max_value=10000.0,
-                            value=100.0, step=5.0, key=f"signal_duke_injection_{_duke_code}",
-                            help="Used only to compare the project size with a reported numeric field. It does not rerun a grid study.",
-                        )
-
-                _duke_resource_note = {
-                    "Solar generation": "For solar, compare generation study cases and reported POI capacity. High capacity in one case does not guarantee the same result in another case.",
-                    "Wind generation": "For wind, compare generation study cases and check nearby POIs plus the reported monitored facilities and contingencies.",
-                    "Battery storage": "For storage, compare generation or export cases with charging or load cases separately. One number does not represent both directions of operation.",
-                }[_duke_resource]
-                st.caption(_duke_resource_note)
-
-                _duke_selected_scenario = "All scenarios"
-                if _duke_df is not None and not _duke_df.empty and _duke_scenario_col:
-                    _duke_scenario_values = sorted(_duke_df[_duke_scenario_col].dropna().astype(str).unique().tolist())
-                    _duke_scenario_options = ["All scenarios"] + _duke_scenario_values
-                    _duke_scenario_signature = hashlib.sha1("|".join(_duke_scenario_options).encode("utf-8")).hexdigest()[:8]
-                    _duke_default_scenario = next((s for s in _duke_scenario_options if s != "All scenarios" and (("generation" in s.lower()) if _duke_resource != "Battery storage" else any(t in s.lower() for t in ("generation", "charge", "load")))), "All scenarios")
-                    _duke_filter_col1, _duke_filter_col2 = st.columns([1.2, 1.2], gap="medium")
-                    with _duke_filter_col1:
-                        _duke_selected_scenario = st.selectbox(
-                            "Study scenario", _duke_scenario_options,
-                            index=_duke_scenario_options.index(_duke_default_scenario),
-                            key=f"signal_duke_scenario_v2_{_duke_code}_{_duke_scenario_signature}",
-                            help="The options are taken from the uploaded study data. No scenarios are fabricated.",
-                        )
-                    with _duke_filter_col2:
-                        _duke_metric_options = ["No colour shading"] + _duke_metric_columns
-                        _duke_metric_signature = hashlib.sha1("|".join(_duke_metric_options).encode("utf-8")).hexdigest()[:8]
-                        _duke_metric_index = 1 + _duke_metric_columns.index(_duke_metric_default) if _duke_metric_default in _duke_metric_columns else 0
-                        _duke_metric_choice = st.selectbox(
-                            "Colour POIs by", _duke_metric_options, index=_duke_metric_index,
-                            key=f"signal_duke_metric_v2_{_duke_code}_{_duke_metric_signature}",
-                            help="Numeric fields come from the source file. Bus identifiers and voltage columns are excluded.",
-                        )
-                        _duke_metric_col = None if _duke_metric_choice == "No colour shading" else _duke_metric_choice
-                elif _duke_df is not None and not _duke_df.empty:
-                    _duke_filter_col1, _duke_filter_col2 = st.columns([1.2, 1.2], gap="medium")
-                    with _duke_filter_col1:
-                        st.markdown('<div class="duke-status"><div class="duke-status-title">Single scenario file</div><div class="duke-muted">No scenario column was found. The map will display all records in this file.</div></div>', unsafe_allow_html=True)
-                    with _duke_filter_col2:
-                        _duke_metric_options = ["No colour shading"] + _duke_metric_columns
-                        _duke_metric_signature = hashlib.sha1("|".join(_duke_metric_options).encode("utf-8")).hexdigest()[:8]
-                        _duke_metric_index = 1 + _duke_metric_columns.index(_duke_metric_default) if _duke_metric_default in _duke_metric_columns else 0
-                        _duke_metric_choice = st.selectbox(
-                            "Colour POIs by", _duke_metric_options, index=_duke_metric_index,
-                            key=f"signal_duke_metric_v2_{_duke_code}_{_duke_metric_signature}",
-                            help="Numeric fields come from the source file. Bus identifiers and voltage columns are excluded.",
-                        )
-                        _duke_metric_col = None if _duke_metric_choice == "No colour shading" else _duke_metric_choice
-                else:
-                    _duke_metric_col = None
-                    st.markdown(
-                        '<div class="duke-status"><div class="duke-status-title">Study data not loaded</div>'
-                        '<div class="duke-muted">The map below is a regional geography view only. No POI markers or capacity values are shown until an authorized study dataset is loaded. This is not asking for an API key.</div></div>',
-                        unsafe_allow_html=True,
-                    )
-
-                _duke_search = st.text_input(
-                    "Search POI, bus, or area", placeholder="Type a POI name, bus number, or area",
-                    key=f"signal_duke_search_{_duke_code}",
-                ) if _duke_df is not None and not _duke_df.empty else ""
-                _duke_only_meets = False
-                if _duke_metric_col and _duke_df is not None and not _duke_df.empty:
-                    _duke_only_meets = st.checkbox(
-                        "Show only records whose selected reported metric is at least my project MW",
-                        value=False, key=f"signal_duke_only_meets_{_duke_code}",
-                        help="A numeric screen only. It is not a confirmation of interconnection feasibility.",
-                    )
-
-                _duke_filtered = _duke_df.copy() if _duke_df is not None else pd.DataFrame()
-                if not _duke_filtered.empty:
-                    if _duke_scenario_col and _duke_selected_scenario != "All scenarios":
-                        _duke_filtered = _duke_filtered[_duke_filtered[_duke_scenario_col].astype(str) == _duke_selected_scenario].copy()
-                    if _duke_search.strip():
-                        _duke_search_mask = _duke_filtered.astype(str).apply(
-                            lambda _column: _column.str.contains(_duke_search.strip(), case=False, na=False, regex=False)
-                        ).any(axis=1)
-                        _duke_filtered = _duke_filtered[_duke_search_mask].copy()
-                    if _duke_metric_col:
-                        _duke_filtered["_sunstripe_metric_num"] = pd.to_numeric(
-                            _duke_filtered[_duke_metric_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce"
-                        )
-                        if _duke_only_meets and _duke_injection_mw > 0:
-                            _duke_filtered = _duke_filtered[_duke_filtered["_sunstripe_metric_num"] >= _duke_injection_mw].copy()
-                    _duke_filtered = _duke_filtered.reset_index(drop=True)
-                    _duke_filtered["_sunstripe_display_name"] = (
-                        _duke_filtered[_duke_name_col].fillna("").astype(str).str.strip() if _duke_name_col else ""
-                    )
-                    _duke_filtered.loc[_duke_filtered["_sunstripe_display_name"].eq(""), "_sunstripe_display_name"] = _duke_filtered.apply(
-                        lambda _row: f"POI {_row.name + 1}", axis=1
-                    )
-
-                _duke_map_rows = pd.DataFrame()
-                if not _duke_filtered.empty:
-                    _duke_map_rows = _duke_filtered[
-                        _duke_filtered["_sunstripe_map_lat"].between(-90, 90)
-                        & _duke_filtered["_sunstripe_map_lon"].between(-180, 180)
-                    ].copy()
-                _duke_has_mappable_rows = not _duke_map_rows.empty
-
-                if not _duke_filtered.empty:
-                    _duke_map_cols = st.columns(3, gap="small")
-                    _duke_map_cols[0].metric("POI records", f"{len(_duke_filtered):,}")
-                    _duke_map_cols[1].metric("POIs mapped", f"{len(_duke_map_rows):,}")
-                    if _duke_metric_col:
-                        _duke_vals = pd.to_numeric(_duke_filtered[_duke_metric_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce").dropna()
-                        _duke_map_cols[2].metric("Median reported value", f"{_duke_vals.median():,.2f}" if not _duke_vals.empty else "Not reported", help=f"Source field: {_duke_metric_col}")
-                    else:
-                        _duke_map_cols[2].metric("Project size", f"{_duke_injection_mw:,.0f} MW")
-
-                    if _duke_has_mappable_rows:
-                        _duke_focus_options = [-1] + list(range(len(_duke_map_rows)))
-                        _duke_focus_signature = hashlib.sha1(
-                            "|".join(
-                                f"{row.get('_sunstripe_display_name','')}:{row.get('_sunstripe_map_lat','')}:{row.get('_sunstripe_map_lon','')}"
-                                for _, row in _duke_map_rows.iterrows()
-                            ).encode("utf-8")
-                        ).hexdigest()[:8]
-                        _duke_focus_idx = st.selectbox(
-                            "Focus map on", _duke_focus_options,
-                            format_func=lambda _idx: "All POIs · fit to all locations" if _idx == -1 else str(_duke_map_rows.iloc[_idx]["_sunstripe_display_name"]),
-                            key=f"signal_duke_selected_poi_v2_{_duke_code}_{_duke_focus_signature}",
-                            help="The default shows all mappable POIs. Choose one record to zoom in and inspect its details.",
-                        )
-                        _duke_selected_row = _duke_map_rows.iloc[int(_duke_focus_idx)] if _duke_focus_idx >= 0 else None
-                    else:
-                        _duke_selected_row = None
-                else:
-                    _duke_selected_row = None
-
-                _duke_selected_lat = float(_duke_selected_row["_sunstripe_map_lat"]) if _duke_selected_row is not None else None
-                _duke_selected_lon = float(_duke_selected_row["_sunstripe_map_lon"]) if _duke_selected_row is not None else None
-                if _duke_selected_lat is not None and _duke_selected_lon is not None:
-                    _duke_map_center, _duke_zoom = [_duke_selected_lat, _duke_selected_lon], 9
-                elif _duke_has_mappable_rows:
-                    _duke_map_center = [float(_duke_map_rows["_sunstripe_map_lat"].mean()), float(_duke_map_rows["_sunstripe_map_lon"].mean())]
-                    _duke_zoom = 7
-                else:
-                    _duke_map_center, _duke_zoom = _duke_default_center, 7
-
-                _duke_map = folium.Map(
-                    location=_duke_map_center, zoom_start=_duke_zoom, tiles="OpenStreetMap",
-                    control_scale=True, prefer_canvas=True, min_zoom=5, max_zoom=14,
-                )
-                Fullscreen(position="topright", title="Expand map", title_cancel="Exit fullscreen").add_to(_duke_map)
-                MeasureControl(position="topleft", primary_length_unit="kilometers", secondary_length_unit="miles").add_to(_duke_map)
-
-                if _duke_has_mappable_rows:
-                    if len(_duke_map_rows) > 1 and _duke_selected_lat is None:
-                        _duke_map.fit_bounds(
-                            [[float(_duke_map_rows["_sunstripe_map_lat"].min()), float(_duke_map_rows["_sunstripe_map_lon"].min())],
-                             [float(_duke_map_rows["_sunstripe_map_lat"].max()), float(_duke_map_rows["_sunstripe_map_lon"].max())]],
-                            padding=(24, 24), max_zoom=9,
-                        )
-
-                    _duke_metric_values = pd.to_numeric(_duke_map_rows[_duke_metric_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce") if _duke_metric_col else pd.Series(dtype=float)
-                    _duke_metric_norm = _duke_norm_col(_duke_metric_col or "")
-                    _duke_use_capacity_scale = any(_term in _duke_metric_norm for _term in ("availablecapacity", "availablemw", "mwavailable", "capacitymw", "capacity"))
-                    _duke_q = _duke_metric_values.quantile([0.2, 0.4, 0.6, 0.8]).tolist() if not _duke_metric_values.dropna().empty else []
-
-                    def _duke_color(_value):
-                        if pd.isna(_value):
-                            return "#8b8790"
-                        if _duke_use_capacity_scale:
-                            if _value < 25: return "#e97b32"
-                            if _value < 50: return "#f3a444"
-                            if _value < 75: return "#f2ce4b"
-                            if _value < 100: return "#dce49a"
-                            if _value < 150: return "#acd49a"
-                            if _value < 250: return "#68b978"
-                            return "#16864c"
-                        if len(_duke_q) < 4: return "#2474b5"
-                        if _value <= _duke_q[0]: return "#e87932"
-                        if _value <= _duke_q[1]: return "#f3c84b"
-                        if _value <= _duke_q[2]: return "#a7d39b"
-                        if _value <= _duke_q[3]: return "#58b476"
-                        return "#16794a"
-
-                    for _duke_i, _duke_row in _duke_map_rows.iterrows():
-                        _duke_lat = float(_duke_row["_sunstripe_map_lat"])
-                        _duke_lon = float(_duke_row["_sunstripe_map_lon"])
-                        _duke_value = _duke_row.get("_sunstripe_metric_num", np.nan) if _duke_metric_col else np.nan
-                        _duke_label = str(_duke_row.get("_sunstripe_display_name", f"POI {_duke_i + 1}"))
-                        _duke_color_value = _duke_color(_duke_value) if _duke_metric_col else "#1f6eb5"
-                        _duke_is_selected = _duke_selected_row is not None and _duke_label == str(_duke_selected_row.get("_sunstripe_display_name", ""))
-                        _duke_popup = [f"<div style='min-width:190px'><b>{_duke_escape(_duke_label)}</b>"]
-                        for _duke_field in list(_duke_map_rows.columns):
-                            if str(_duke_field).startswith("_sunstripe_") or _duke_field == _duke_name_col:
-                                continue
-                            _duke_cell = _duke_row.get(_duke_field)
-                            if _duke_cell is None or (isinstance(_duke_cell, (float, np.floating)) and pd.isna(_duke_cell)) or str(_duke_cell).strip() == "":
-                                continue
-                            _duke_popup.append(f"<br><b>{_duke_escape(str(_duke_field))}:</b> {_duke_escape(str(_duke_cell))}")
-                            if len(_duke_popup) >= 7: break
-                        _duke_popup.append("</div>")
-                        folium.CircleMarker(
-                            location=[_duke_lat, _duke_lon], radius=9 if _duke_is_selected else 6,
-                            color="#0b4c8c" if _duke_is_selected else _duke_color_value,
-                            weight=3 if _duke_is_selected else 1,
-                            fill=True, fill_color="#2f82c8" if _duke_is_selected else _duke_color_value,
-                            fill_opacity=0.88,
-                            tooltip=_duke_label + (f" · {_duke_value:,.2f}" if pd.notna(_duke_value) else ""),
-                            popup=folium.Popup("".join(_duke_popup), max_width=380),
-                        ).add_to(_duke_map)
-
-                    if _duke_metric_col:
-                        if _duke_use_capacity_scale:
-                            _duke_legend = '''<div style="position:fixed;bottom:24px;left:24px;z-index:9999;background:#fffdfb;border:1px solid #ded8d2;border-radius:12px;padding:10px 12px;box-shadow:0 3px 12px rgba(0,0,0,.12);font-size:11px;color:#171923;line-height:1.65"><b>Reported capacity (MW)</b><br><span style="color:#e97b32">●</span> &lt;25 &nbsp; <span style="color:#f3a444">●</span> 25 to 50<br><span style="color:#f2ce4b">●</span> 50 to 75 &nbsp; <span style="color:#dce49a">●</span> 75 to 100<br><span style="color:#acd49a">●</span> 100 to 150<br><span style="color:#68b978">●</span> 150 to 250 &nbsp; <span style="color:#16864c">●</span> &gt;250</div>'''
-                        else:
-                            _duke_legend = '''<div style="position:fixed;bottom:24px;left:24px;z-index:9999;background:#fffdfb;border:1px solid #ded8d2;border-radius:12px;padding:10px 12px;box-shadow:0 3px 12px rgba(0,0,0,.12);font-size:11px;color:#171923;line-height:1.65"><b>Relative value · selected field</b><br><span style="color:#e87932">●</span> Lower &nbsp; <span style="color:#f3c84b">●</span> Low to mid<br><span style="color:#a7d39b">●</span> Mid to high &nbsp; <span style="color:#16794a">●</span> Higher</div>'''
-                        _duke_map.get_root().html.add_child(folium.Element(_duke_legend))
-                # With no source coordinates, show a clean regional map without invented POI pins
-                # or approximate service-territory boundaries.
-
-                st.markdown("#### Interactive POI map")
-                if _duke_has_mappable_rows:
-                    st.caption(f"Showing {len(_duke_filtered):,} filtered source records with coordinates. Select a point to inspect its source fields. Map colours are based on {_duke_metric_col or 'no selected numeric field'}.")
-                elif _duke_df is not None and not _duke_df.empty:
-                    st.warning("Your file loaded, but its records do not have usable coordinates. Open Load or update official POI study data and add a coordinate lookup file to plot these records. The table and numeric fields can still be reviewed below.")
-                else:
-                    st.info("Regional context only. No POI pins or capacity heatmap are displayed because no source study dataset is loaded. Open Load or update official POI study data when you have an authorized export.")
-
-                _duke_map_result = st_folium(
-                    _duke_map, width=None, height=565,
-                    key=f"signal_duke_native_map_v3_{_duke_code}",
-                    returned_objects=["last_clicked", "last_object_clicked"],
-                )
-                if _duke_map_result and _duke_map_result.get("last_clicked"):
-                    _duke_clicked = _duke_map_result["last_clicked"]
-                    st.caption(f"Map coordinate selected: {_duke_clicked.get('lat', 0):.5f}, {_duke_clicked.get('lng', 0):.5f}. Click a POI marker to read its attributes.")
-
-                if _duke_df is not None and not _duke_df.empty:
-                    st.markdown("#### POI records and screening summary")
-                    if not _duke_filtered.empty:
-                        _duke_show_columns = []
-                        for _duke_col in [_duke_name_col, _duke_bus_col, _duke_voltage_col, _duke_area_col, _duke_scenario_col, _duke_metric_col, _duke_lat_col, _duke_lon_col]:
-                            if _duke_col and _duke_col in _duke_filtered.columns and _duke_col not in _duke_show_columns:
-                                _duke_show_columns.append(_duke_col)
-                        for _duke_col in _duke_filtered.columns:
-                            if _duke_col.startswith("_sunstripe_") or _duke_col in _duke_show_columns:
-                                continue
-                            if len(_duke_show_columns) >= 12: break
-                            _duke_show_columns.append(_duke_col)
-                        st.dataframe(_duke_filtered[_duke_show_columns], use_container_width=True, hide_index=True, height=310)
-                        st.download_button(
-                            "Download filtered POI records as CSV",
-                            data=_duke_filtered[_duke_show_columns].to_csv(index=False).encode("utf-8"),
-                            file_name=f"{_duke_code.lower()}_poi_records_filtered.csv", mime="text/csv",
-                            key=f"signal_duke_poi_download_v2_{_duke_code}",
-                        )
-                        if _duke_selected_row is not None:
-                            with st.expander("Selected POI details", expanded=True):
-                                _duke_detail_cols = st.columns(3)
-                                _duke_detail_cols[0].metric("POI or bus", str(_duke_selected_row.get(_duke_name_col, "Not available"))[:70] if _duke_name_col else str(_duke_selected_row.get("_sunstripe_display_name", "Not available")))
-                                _duke_detail_cols[1].metric("Latitude", f"{_duke_selected_lat:.5f}" if _duke_selected_lat is not None else "Not available")
-                                _duke_detail_cols[2].metric("Longitude", f"{_duke_selected_lon:.5f}" if _duke_selected_lon is not None else "Not available")
-                                _duke_detail_pairs = []
-                                for _duke_field, _duke_value in _duke_selected_row.items():
-                                    if str(_duke_field).startswith("_sunstripe_"):
-                                        continue
-                                    if _duke_value is None or (isinstance(_duke_value, (float, np.floating)) and pd.isna(_duke_value)) or str(_duke_value).strip() == "":
-                                        continue
-                                    _duke_detail_pairs.append((_duke_field, _duke_value))
-                                if _duke_detail_pairs:
-                                    st.dataframe(pd.DataFrame(_duke_detail_pairs, columns=["Source field", "Source value"]), use_container_width=True, hide_index=True, height=min(360, 45 + 32 * len(_duke_detail_pairs)))
-
-                    if _duke_constraints_df is not None and not _duke_constraints_df.empty:
-                        st.markdown("#### Monitored facilities and constraints")
-                        st.caption("These fields are presented as supplied. Sunstripe SELECT does not recalculate DFAX, loading, contingency, or post injection values.")
-                        _duke_constraint_poi_col = _duke_find_col(_duke_constraints_df, _exact=("POI", "POI Name", "Bus", "Bus Name", "Bus Number"), _contains=("poiname", "busname", "busnumber"))
-                        _duke_constraints_view = _duke_constraints_df.copy()
-                        if _duke_selected_row is not None and _duke_constraint_poi_col:
-                            _duke_target_value = str(_duke_selected_row.get(_duke_bus_col, "")).strip() if _duke_bus_col else ""
-                            if not _duke_target_value and _duke_name_col:
-                                _duke_target_value = str(_duke_selected_row.get(_duke_name_col, "")).strip()
-                            if _duke_target_value:
-                                _duke_linked = _duke_constraints_view[_duke_constraints_view[_duke_constraint_poi_col].astype(str).str.contains(_duke_target_value, case=False, na=False, regex=False)]
-                                if not _duke_linked.empty:
-                                    _duke_constraints_view = _duke_linked
-                                    st.caption(f"Showing constraint rows associated with {_duke_target_value}.")
-                        st.dataframe(_duke_constraints_view, use_container_width=True, hide_index=True, height=280)
-                        st.download_button(
-                            "Download displayed constraints as CSV", data=_duke_constraints_view.to_csv(index=False).encode("utf-8"),
-                            file_name=f"{_duke_code.lower()}_constraint_records.csv", mime="text/csv",
-                            key=f"signal_duke_constraint_download_v2_{_duke_code}",
-                        )
-
-                st.warning(
-                    "Use this as an early screening aid only. Reported values are scenario specific model results, not reserved capacity or an interconnection approval. "
-                    "Confirm the study vintage, resource type, injection or charging direction, monitored facilities, contingencies, and upgrade assumptions before making a siting decision."
-                )
-                st.caption("Basemap: OpenStreetMap contributors. The map itself uses no API key. Actual utility POI and constraint data must come from an authorized source export or approved data connection.")
-
-        else:
-            st.info(
-                f"The {selected_iso} interconnection heatmap is not connected yet. This market has its own panel ready for its map and queue visualization to be added later. "
-                "Selecting another market will not change or remove the MISO map setup."
-            )
-            st.markdown(
-                '<div style="border:1px dashed #D8CFC9;border-radius:14px;padding:30px 20px;text-align:center;background:#FFFDFA;margin:8px 0 18px;">'
-                '<div style="font-size:27px;font-weight:800;color:#E8392D;">' + selected_iso + '</div>'
-                '<div style="font-size:14px;font-weight:600;color:#171923;margin-top:6px;">Interconnection heatmap placeholder</div>'
-                '<div style="font-size:12px;color:#68636B;margin-top:5px;">Map embed and market specific queue view can be configured here later.</div>'
-                '</div>',
-                unsafe_allow_html=True,
-            )
-
-        st.markdown(f"### Upload {selected_iso} queue / interconnection study records")
-        st.caption("Upload an official utility cluster participant / project queue export. DEC and DEP uploads are stored separately by their distinct Streamlit widget keys. Queue MW is not available grid headroom.")
-        if selected_iso.startswith(("DEC", "DEP")):
-            _duke_queue_template = pd.DataFrame(columns=[
-                "Project ID", "Project Name", "Technology", "Requested MW",
-                "Summer MW", "Winter MW", "Energy MWh", "POI", "Substation",
-                "Feeder", "Voltage (kV)", "Study Phase", "Service Type",
-                "Status", "County", "State", "Latitude", "Longitude",
-                "Source Document", "Report Page",
-            ])
-            st.download_button(
-                f"Download {selected_iso[:3]} project queue template",
-                data=_duke_queue_template.to_csv(index=False).encode("utf-8"),
-                file_name=f"{selected_iso[:3].lower()}_project_queue_template.csv",
-                mime="text/csv",
-                key=f"signal_duke_project_queue_template_{selected_iso[:3]}",
-            )
-            st.info(
-                "To display the project queue as a geographic concentration heatmap, include project Latitude and Longitude in the queue file. "
-                "The separate POI capacity heatmap above requires an authorized POI study export with coordinates and numeric study values. "
-                "No project positions or capacity values are fabricated."
-            )
-        queue_upload = st.file_uploader(
-            f"Upload {selected_iso} queue or interconnection study file (CSV or Excel)",
-            type=["csv", "xlsx", "xls"],
-            key=f"signal_interconnection_queue_upload_{_iso_key}",
-            help=f"Use a queue export for {selected_iso}. Records from other markets should be uploaded under their own market selection.",
-        )
-        if queue_upload is not None:
-            try:
-                queue_data = _read_signal_table(queue_upload)
-                if queue_data.empty:
-                    st.warning("The uploaded queue file is empty.")
-                else:
-                    _queue_capacity_col = next((c for c in queue_data.columns if ("capacity" in column_key(c) and ("mw" in column_key(c) or "megawatt" in column_key(c))) or column_key(c) in {"mw", "requestedmw", "projectmw", "interconnectionmw"}), None)
-                    _queue_status_col = next((c for c in queue_data.columns if any(k in column_key(c) for k in ["queuestatus", "projectstatus", "studyphase", "status"])), None)
-                    _queue_poi_col = next((c for c in queue_data.columns if any(k in column_key(c) for k in ["poiname", "pointofinterconnection", "substation", "pnode", "interconnectionpoint", "poi"])), None)
-                    _queue_state_col = next((c for c in queue_data.columns if column_key(c) in {"state", "statename", "projectstate"}), None)
-                    _q1, _q2, _q3 = st.columns(3)
-                    _q1.metric("Queue records", f"{len(queue_data):,}")
-                    if _queue_capacity_col:
-                        _qcap = pd.to_numeric(queue_data[_queue_capacity_col].astype(str).str.replace(r"[$,]", "", regex=True), errors="coerce")
-                        _q2.metric("Reported requested capacity", f"{_qcap.sum(min_count=1):,.0f} MW" if _qcap.notna().any() else "Not reported")
-                    else:
-                        _q2.metric("Reported requested capacity", "Column not identified")
-                    _q3.metric("Distinct statuses", f"{queue_data[_queue_status_col].nunique(dropna=True):,}" if _queue_status_col else "Not identified")
-                    _queue_filtered = queue_data.copy()
-                    if _queue_status_col:
-                        _queue_status_values = sorted(_queue_filtered[_queue_status_col].dropna().astype(str).unique().tolist())
-                        _queue_selected_status = st.selectbox("Filter by queue / study status", ["All statuses"] + _queue_status_values, key=f"signal_queue_status_filter_{_iso_key}")
-                        if _queue_selected_status != "All statuses":
-                            _queue_filtered = _queue_filtered[_queue_filtered[_queue_status_col].astype(str) == _queue_selected_status]
-                    if _queue_state_col:
-                        _queue_state_values = sorted(_queue_filtered[_queue_state_col].dropna().astype(str).unique().tolist())
-                        if len(_queue_state_values) > 1:
-                            _queue_selected_state = st.selectbox("Filter by state", ["All states"] + _queue_state_values, key=f"signal_queue_state_filter_{_iso_key}")
-                            if _queue_selected_state != "All states":
-                                _queue_filtered = _queue_filtered[_queue_filtered[_queue_state_col].astype(str) == _queue_selected_state]
-                    if _queue_poi_col:
-                        st.caption(f"Detected point-of-interconnection / location field: {_queue_poi_col}")
-
-                    # DEC / DEP project queue concentration heatmap.
-                    # Uses only coordinates carried in the official queue export.
-                    # It never geocodes POI names or invents project locations.
-                    if selected_iso.startswith(("DEC", "DEP")):
-                        st.markdown(f"#### {selected_iso[:3]} project queue concentration heatmap")
-                        _queue_lat_col = next((
-                            c for c in _queue_filtered.columns
-                            if column_key(c) in {"latitude", "lat", "projectlatitude", "poilatitude", "sitelatitude"}
-                            or column_key(c).endswith("latitude")
-                        ), None)
-                        _queue_lon_col = next((
-                            c for c in _queue_filtered.columns
-                            if column_key(c) in {"longitude", "lon", "lng", "projectlongitude", "poilongitude", "sitelongitude"}
-                            or column_key(c).endswith("longitude")
-                        ), None)
-                        _queue_map_source = _queue_filtered.copy()
-
-                        # If the queue export has no coordinates, try a strict POI-name / bus-key
-                        # join to the coordinates in the separately uploaded official POI dataset.
-                        if (
-                            (not _queue_lat_col or not _queue_lon_col)
-                            and _queue_poi_col
-                            and isinstance(_duke_df, pd.DataFrame)
-                            and not _duke_df.empty
-                            and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_duke_df.columns)
-                        ):
-                            _queue_match_candidates = [c for c in (_duke_name_col, _duke_bus_col) if c and c in _duke_df.columns]
-                            for _queue_duke_match_col in _queue_match_candidates:
-                                _queue_lookup = _duke_df[[
-                                    _queue_duke_match_col, "_sunstripe_map_lat", "_sunstripe_map_lon"
-                                ]].copy()
-                                _queue_lookup["_join_key"] = _queue_lookup[_queue_duke_match_col].astype(str).str.strip().str.casefold()
-                                _queue_lookup = _queue_lookup[
-                                    _queue_lookup["_sunstripe_map_lat"].notna()
-                                    & _queue_lookup["_sunstripe_map_lon"].notna()
-                                    & _queue_lookup["_join_key"].ne("")
-                                ].drop_duplicates("_join_key")
-                                _queue_lookup = _queue_lookup.set_index("_join_key")
-                                _queue_map_source["_queue_join_key"] = _queue_map_source[_queue_poi_col].astype(str).str.strip().str.casefold()
-                                _queue_map_source["_queue_lat_joined"] = _queue_map_source["_queue_join_key"].map(_queue_lookup["_sunstripe_map_lat"])
-                                _queue_map_source["_queue_lon_joined"] = _queue_map_source["_queue_join_key"].map(_queue_lookup["_sunstripe_map_lon"])
-                                if _queue_map_source["_queue_lat_joined"].notna().any():
-                                    _queue_lat_col, _queue_lon_col = "_queue_lat_joined", "_queue_lon_joined"
-                                    break
-
-                        if _queue_lat_col and _queue_lon_col:
-                            _queue_map_df = _queue_map_source.copy()
-                            _queue_map_df["_queue_lat"] = pd.to_numeric(_queue_map_df[_queue_lat_col], errors="coerce")
-                            _queue_map_df["_queue_lon"] = pd.to_numeric(_queue_map_df[_queue_lon_col], errors="coerce")
-                            _queue_map_df = _queue_map_df[
-                                _queue_map_df["_queue_lat"].between(-90, 90)
-                                & _queue_map_df["_queue_lon"].between(-180, 180)
-                            ].copy()
-
-                            if not _queue_map_df.empty:
-                                from folium.plugins import HeatMap, MarkerCluster
-                                from html import escape as _queue_html_escape
-
-                                _queue_weights = (
-                                    pd.to_numeric(
-                                        _queue_map_df[_queue_capacity_col].astype(str).str.replace(r"[$,]", "", regex=True),
-                                        errors="coerce",
-                                    ).fillna(0).clip(lower=0)
-                                    if _queue_capacity_col else pd.Series(0.0, index=_queue_map_df.index)
-                                )
-                                _queue_weighted_by_mw = bool(_queue_weights.sum() > 0)
-                                if not _queue_weighted_by_mw:
-                                    _queue_weights = pd.Series(1.0, index=_queue_map_df.index)
-
-                                _queue_heat_points = [
-                                    [float(_lat), float(_lon), float(_weight)]
-                                    for _lat, _lon, _weight in zip(
-                                        _queue_map_df["_queue_lat"],
-                                        _queue_map_df["_queue_lon"],
-                                        _queue_weights,
-                                    )
-                                ]
-                                _queue_center = [
-                                    float(_queue_map_df["_queue_lat"].median()),
-                                    float(_queue_map_df["_queue_lon"].median()),
-                                ]
-                                _queue_map = folium.Map(
-                                    location=_queue_center,
-                                    zoom_start=6,
-                                    tiles="OpenStreetMap",
-                                    control_scale=True,
-                                    prefer_canvas=True,
-                                )
-                                HeatMap(
-                                    _queue_heat_points,
-                                    name="Project queue concentration",
-                                    radius=22,
-                                    blur=18,
-                                    min_opacity=0.25,
-                                    max_zoom=12,
-                                ).add_to(_queue_map)
-
-                                _queue_markers = MarkerCluster(name="Project records").add_to(_queue_map)
-                                _queue_project_col = next((c for c in _queue_map_df.columns if column_key(c) in {"projectname", "project", "facilityname", "name"}), None)
-                                _queue_id_col = next((c for c in _queue_map_df.columns if column_key(c) in {"projectid", "queueid", "requestid", "interconnectionid"}), None)
-                                _queue_technology_col = next((c for c in _queue_map_df.columns if any(k in column_key(c) for k in ("technology", "fuel", "resource"))), None)
-                                _queue_count = min(len(_queue_map_df), 2500)
-                                for _, _queue_row in _queue_map_df.head(_queue_count).iterrows():
-                                    _queue_name = str(_queue_row.get(_queue_project_col, "Project record")) if _queue_project_col else "Project record"
-                                    _queue_popup_lines = [f"<b>{_queue_html_escape(_queue_name)}</b>"]
-                                    for _field in (_queue_id_col, _queue_technology_col, _queue_capacity_col, _queue_status_col, _queue_poi_col):
-                                        if _field and _field in _queue_map_df.columns:
-                                            _value = _queue_row.get(_field)
-                                            if pd.notna(_value) and str(_value).strip():
-                                                _queue_popup_lines.append(
-                                                    f"<br><b>{_queue_html_escape(str(_field))}:</b> {_queue_html_escape(str(_value))}"
-                                                )
-                                    folium.Marker(
-                                        location=[float(_queue_row["_queue_lat"]), float(_queue_row["_queue_lon"])],
-                                        tooltip=_queue_html_escape(_queue_name),
-                                        popup=folium.Popup("".join(_queue_popup_lines), max_width=360),
-                                    ).add_to(_queue_markers)
-
-                                folium.LayerControl(collapsed=True).add_to(_queue_map)
-                                st_folium(
-                                    _queue_map,
-                                    width=None,
-                                    height=540,
-                                    key=f"signal_duke_project_queue_heatmap_{selected_iso[:3]}",
-                                    returned_objects=[],
-                                )
-                                _queue_weight_note = (
-                                    "Heat intensity is weighted by the reported project MW field."
-                                    if _queue_weighted_by_mw
-                                    else "Heat intensity represents the number of mapped project records because no positive MW values were available."
-                                )
-                                st.caption(
-                                    f"Mapped {_queue_count:,} individual project markers (heat layer uses all {len(_queue_map_df):,} valid coordinate records). "
-                                    f"{_queue_weight_note} This is queue concentration, not available grid capacity."
-                                )
-                            else:
-                                st.warning(
-                                    "The uploaded queue file has Latitude and Longitude columns, but no valid coordinate pairs were found. "
-                                    "Check that latitude is between -90 and 90 and longitude is between -180 and 180."
-                                )
-                        else:
-                            st.info(
-                                "The queue records are available in the table below, but a map cannot be plotted because the queue export has no Latitude/Longitude fields. "
-                                "Add verified project or POI coordinates to the source export to enable this heatmap."
-                            )
-
-                    st.dataframe(_queue_filtered, use_container_width=True, hide_index=True, height=400)
-                    st.download_button(
-                        "Download filtered interconnection records",
-                        data=_queue_filtered.to_csv(index=False).encode("utf-8"),
-                        file_name=f"sunstripe_{_iso_key}_interconnection_records.csv",
-                        mime="text/csv",
-                        key=f"signal_queue_download_{_iso_key}",
-                    )
-                    st.caption("The platform does not infer upgrade costs, study outcomes or available capacity when those fields are absent from the uploaded source.")
-            except Exception as exc:
-                st.error(f"Could not read the interconnection file: {exc}")
-        # ============================================================
-        # DEC / DEP — ANNUAL CLUSTER STUDY & INTERCONNECTION INTELLIGENCE
-        # ============================================================
-
-        _duke_code = (
-            "DEC" if selected_iso.startswith("DEC")
-            else "DEP" if selected_iso.startswith("DEP")
-            else None
-        )
-
-        if _duke_code:
-            # Light Sunstripe form controls for the DEC/DEP workflow only.
-            # This CSS is emitted only while DEC or DEP is selected in SIGNAL I.
-            st.markdown("""
-            <style>
-            [data-testid="stTextInput"] input,
-            [data-testid="stNumberInput"] input,
-            [data-testid="stTextArea"] textarea,
-            [data-testid="stDateInput"] input {
-                background: #FFFDFA !important;
-                color: #171923 !important;
-                -webkit-text-fill-color: #171923 !important;
-                caret-color: #E8392D !important;
-                border: 1px solid #D8D0C9 !important;
-            }
-            [data-testid="stTextInput"] input::placeholder,
-            [data-testid="stTextArea"] textarea::placeholder {
-                color: #77717A !important;
-                -webkit-text-fill-color: #77717A !important;
-                opacity: 1 !important;
-            }
-            [data-testid="stSelectbox"] div[data-baseweb="select"] > div {
-                background: #FFFDFA !important;
-                color: #171923 !important;
-                border-color: #D8D0C9 !important;
-            }
-            [data-testid="stSelectbox"] div[data-baseweb="select"] span,
-            [data-testid="stSelectbox"] div[data-baseweb="select"] input,
-            [data-baseweb="popover"] [role="option"],
-            [data-baseweb="menu"] [role="option"] {
-                color: #171923 !important;
-                -webkit-text-fill-color: #171923 !important;
-            }
-            [data-baseweb="popover"] [role="listbox"],
-            [data-baseweb="menu"] {
-                background: #FFFFFF !important;
-            }
-            [data-testid="stWidgetLabel"],
-            [data-testid="stWidgetLabel"] *,
-            [data-testid="stMarkdownContainer"] p,
-            [data-testid="stMarkdownContainer"] label,
-            [data-testid="stCheckbox"] label,
-            [data-testid="stCheckbox"] label * {
-                color: #171923 !important;
-            }
-            [data-testid="stFileUploader"] section {
-                background: #FFFDFA !important;
-                border: 1px dashed #CFC5BD !important;
-            }
-            [data-testid="stFileUploader"] section,
-            [data-testid="stFileUploader"] section * {
-                color: #343039 !important;
-            }
-            [data-testid="stFileUploader"] button {
-                background: #FFFFFF !important;
-                color: #E8392D !important;
-                border: 1px solid #E8392D !important;
-            }
-            [data-testid="stExpander"] summary,
-            [data-testid="stExpander"] summary * {
-                color: #171923 !important;
-            }
-            </style>
-            """, unsafe_allow_html=True)
-
-            st.markdown("---")
-            st.markdown(
-                '<div class="section-title">DEC / DEP — Cluster Study & '
-                'Interconnection Intelligence</div>',
-                unsafe_allow_html=True,
-            )
-            st.markdown(
-                "Upload official annual cluster study reports and generate a "
-                "developer-grade electrical, interconnection, financial and "
-                "site-specific risk assessment."
-            )
-
-            st.caption(
-                f"Selected utility: {_duke_code}. DEC and DEP reports are "
-                "processed separately. Findings must be traceable to the "
-                "uploaded report and its page numbers."
-            )
-
-            # --------------------------------------------------------
-            # PROJECT INPUTS
-            # --------------------------------------------------------
-            with st.expander("1. Proposed project details", expanded=True):
-                _dc1, _dc2 = st.columns(2)
-
-                with _dc1:
-                    _duke_site_name = st.text_input(
-                        "Project / site name",
-                        key=f"duke_site_name_{_duke_code}",
-                    )
-                    _duke_project_type = st.selectbox(
-                        "Project technology",
-                        [
-                            "Solar",
-                            "Wind",
-                            "Standalone BESS",
-                            "Hybrid Solar + BESS",
-                            "Large Load / Data Center",
-                        ],
-                        key=f"duke_project_type_{_duke_code}",
-                    )
-                    _duke_project_mw = st.number_input(
-                        "Proposed project capacity (MW)",
-                        min_value=0.0,
-                        value=0.0,
-                        step=1.0,
-                        key=f"duke_project_mw_{_duke_code}",
-                    )
-                    _duke_project_mwh = st.number_input(
-                        "BESS energy capacity (MWh, if applicable)",
-                        min_value=0.0,
-                        value=0.0,
-                        step=1.0,
-                        key=f"duke_project_mwh_{_duke_code}",
-                    )
-
-                with _dc2:
-                    _duke_project_location = st.text_input(
-                        "State, county and site location",
-                        key=f"duke_location_{_duke_code}",
-                    )
-                    _duke_poi = st.text_input(
-                        "Potential POI / substation / feeder (if known)",
-                        key=f"duke_poi_{_duke_code}",
-                    )
-                    _duke_bess_charge = st.number_input(
-                        "Maximum BESS charging power (MW)",
-                        min_value=0.0,
-                        value=0.0,
-                        step=1.0,
-                        key=f"duke_charge_{_duke_code}",
-                    )
-                    _duke_bess_discharge = st.number_input(
-                        "Maximum BESS discharging power (MW)",
-                        min_value=0.0,
-                        value=0.0,
-                        step=1.0,
-                        key=f"duke_discharge_{_duke_code}",
-                    )
-
-                _duke_site_notes = st.text_area(
-                    "Additional project assumptions / site information",
-                    placeholder=(
-                        "Enter coordinates, parcel information, proposed "
-                        "interconnection voltage, export/import requirements, "
-                        "target COD or any other relevant information."
-                    ),
-                    height=100,
-                    key=f"duke_site_notes_{_duke_code}",
-                )
-
-            # --------------------------------------------------------
-            # REPORT UPLOAD
-            # --------------------------------------------------------
-            st.markdown("### 2. Upload annual cluster study reports")
-            st.caption(
-                "You can upload multiple reports for the selected utility, "
-                "including transmission, distribution, Phase 1, Phase 2, "
-                "appendices and supporting study documents."
-            )
-
-            _duke_uploads = st.file_uploader(
-                f"Upload {_duke_code} cluster study PDF report(s)",
-                type=["pdf"],
-                accept_multiple_files=True,
-                key=f"duke_cluster_pdf_{_duke_code}",
-            )
-
-            # --------------------------------------------------------
-            # ANALYSIS ENGINE
-            # --------------------------------------------------------
-            if _duke_uploads:
-                st.write(
-                    f"**Uploaded documents:** {len(_duke_uploads)}"
-                )
-                for _duke_file in _duke_uploads:
-                    st.caption(f"• {_duke_file.name}")
-
-            _duke_run_analysis = st.button(
-                f"Run {_duke_code} Cluster Study Analysis",
-                type="primary",
-                use_container_width=True,
-                disabled=not _duke_uploads,
-                key=f"duke_run_analysis_{_duke_code}",
-            )
-
-            def _duke_extract_pdf_pages(_uploaded_files):
-                """Extract searchable PDF text and tables with page references."""
-                import pdfplumber
-
-                _all_pages = []
-                _image_only_pages = []
-
-                for _file in _uploaded_files:
-                    _file_bytes = _file.getvalue()
-
-                    with pdfplumber.open(io.BytesIO(_file_bytes)) as _pdf:
-                        for _page_number, _page in enumerate(_pdf.pages, start=1):
-                            _page_text = _page.extract_text(
-                                x_tolerance=2,
-                                y_tolerance=3,
-                            ) or ""
-
-                            _table_blocks = []
-                            try:
-                                for _table in _page.extract_tables() or []:
-                                    _rows = []
-                                    for _row in _table:
-                                        _cells = [
-                                            str(_cell or "").replace(
-                                                "\n", " "
-                                            ).strip()
-                                            for _cell in (_row or [])
-                                        ]
-                                        if any(_cells):
-                                            _rows.append(" | ".join(_cells))
-
-                                    if _rows:
-                                        _table_blocks.append(
-                                            "\n".join(_rows)
-                                        )
-                            except Exception:
-                                pass
-
-                            _combined = _page_text.strip()
-
-                            if _table_blocks:
-                                _combined += (
-                                    "\n\nEXTRACTED TABLES:\n"
-                                    + "\n\n".join(_table_blocks)
-                                )
-
-                            if not _combined.strip():
-                                if getattr(_page, "images", []):
-                                    _image_only_pages.append(
-                                        f"{_file.name} — page {_page_number}"
-                                    )
-                                _combined = (
-                                    "[No selectable text extracted from this "
-                                    "page. It may contain scanned tables, "
-                                    "diagrams or image-based content.]"
-                                )
-
-                            _all_pages.append({
-                                "source": _file.name,
-                                "page": _page_number,
-                                "text": _combined,
-                            })
-
-                return _all_pages, _image_only_pages
-
-            def _duke_build_chunks(_pages, _max_chars=13000):
-                """Build text chunks without losing document and page references."""
-                _chunks = []
-                _current = ""
-
-                for _page in _pages:
-                    _header = (
-                        f"\n\nSOURCE: {_page['source']} | "
-                        f"PDF PAGE: {_page['page']}\n"
-                    )
-                    _remaining = _header + _page["text"]
-
-                    while _remaining:
-                        _space = _max_chars - len(_current)
-
-                        if _space <= len(_header) + 100:
-                            if _current.strip():
-                                _chunks.append(_current)
-                            _current = ""
-                            _space = _max_chars
-
-                        _piece = _remaining[:_space]
-                        _current += _piece
-                        _remaining = _remaining[len(_piece):]
-
-                        if _remaining:
-                            _chunks.append(_current)
-                            _current = ""
-
-                if _current.strip():
-                    _chunks.append(_current)
-
-                return _chunks
-
-            def _duke_groq_call(_system_prompt, _user_prompt, _max_tokens=1000):
-                """Call the configured Groq model without exposing API credentials."""
-                _api_key = ""
-
-                try:
-                    _api_key = str(
-                        st.secrets.get("GROQ_API_KEY", "")
-                    ).strip().strip("\"'")
-                    _model = str(
-                        st.secrets.get(
-                            "GROQ_MODEL",
-                            "openai/gpt-oss-20b",
-                        )
-                    ).strip()
-                except Exception:
-                    _model = "openai/gpt-oss-20b"
-
-                if not _api_key:
-                    _api_key = os.getenv(
-                        "GROQ_API_KEY", ""
-                    ).strip().strip("\"'")
-
-                if not _api_key:
-                    raise RuntimeError(
-                        "GROQ_API_KEY is missing. Configure it in "
-                        "Streamlit Cloud → Settings → Secrets."
-                    )
-
-                _response = requests.post(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {_api_key}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model": _model or "openai/gpt-oss-20b",
-                        "messages": [
-                            {
-                                "role": "system",
-                                "content": _system_prompt,
-                            },
-                            {
-                                "role": "user",
-                                "content": _user_prompt,
-                            },
-                        ],
-                        "temperature": 0.1,
-                        "max_completion_tokens": _max_tokens,
-                    },
-                    timeout=(10, 120),
-                )
-
-                if _response.status_code == 401:
-                    raise RuntimeError(
-                        "Groq rejected the API key. Check GROQ_API_KEY."
-                    )
-                if _response.status_code == 429:
-                    raise RuntimeError(
-                        "Groq rate limit or quota reached. Try again later."
-                    )
-
-                _response.raise_for_status()
-                _payload = _response.json()
-                _choices = _payload.get("choices", [])
-
-                if not _choices:
-                    raise RuntimeError(
-                        "The AI service returned no analysis."
-                    )
-
-                _answer = str(
-                    _choices[0]["message"].get("content") or ""
-                ).strip()
-
-                if not _answer:
-                    raise RuntimeError(
-                        "The AI service returned an empty response."
-                    )
-
-                return _answer
-
-            # --------------------------------------------------------
-            # RUN MULTI-STAGE ANALYSIS
-            # --------------------------------------------------------
-            if _duke_run_analysis:
-                try:
-                    for _duke_file_to_check in _duke_uploads:
-                        check_upload_size(_duke_file_to_check)
-
-                    with st.spinner(
-                        "Extracting report text, tables and page references..."
-                    ):
-                        _duke_pages, _duke_image_pages = (
-                            _duke_extract_pdf_pages(_duke_uploads)
-                        )
-
-                    _duke_total_chars = sum(
-                        len(_p["text"]) for _p in _duke_pages
-                    )
-
-                    if _duke_total_chars < 1000:
-                        st.error(
-                            "Insufficient searchable text was extracted. "
-                            "Please upload a searchable PDF or an OCR-processed "
-                            "version of the report."
-                        )
-                        st.stop()
-
-                    _duke_chunks = _duke_build_chunks(_duke_pages)
-
-                    if len(_duke_chunks) > 30:
-                        st.error(
-                            f"This upload generated {len(_duke_chunks)} "
-                            "analysis sections. The current processing limit "
-                            "is 30 sections. Split the report into smaller "
-                            "PDF groups and analyse them separately."
-                        )
-                        st.stop()
-
-                    _duke_project_context = f"""
-    UTILITY: {_duke_code}
-
-    PROJECT NAME: {_duke_site_name or "Not provided"}
-    PROJECT LOCATION: {_duke_project_location or "Not provided"}
-    PROJECT TYPE: {_duke_project_type}
-    PROJECT MW: {_duke_project_mw if _duke_project_mw > 0 else "Not provided"}
-    PROJECT MWH: {_duke_project_mwh if _duke_project_mwh > 0 else "Not provided"}
-    POTENTIAL POI: {_duke_poi or "Not provided"}
-    BESS CHARGING MW: {_duke_bess_charge if _duke_bess_charge > 0 else "Not provided"}
-    BESS DISCHARGING MW: {_duke_bess_discharge if _duke_bess_discharge > 0 else "Not provided"}
-    ADDITIONAL ASSUMPTIONS: {_duke_site_notes or "None provided"}
-    """
-
-                    _duke_extraction_prompt = """
-    You are a senior US power systems engineer and interconnection
-    consultant reviewing a DEC or DEP annual cluster study report.
-
-    Extract only information supported by this document section.
-
-    For every material finding, preserve:
-    - Exact source document.
-    - PDF page number.
-    - Section, table or appendix reference where identifiable.
-    - Whether the finding is utility-reported, calculated,
-      engineering interpretation, screening assumption or unavailable.
-
-    Extract and organise:
-
-    1. Cluster participants: project ID, technology, requested MW,
-       summer/winter MW, MWh, POI, substation, feeder, voltage,
-       study phase, service type, status and reported costs.
-
-    2. DFAX: facility, line name, voltage, terminal substations,
-       contingency, generator, generator MW, DFAX percentage,
-       facility rating, MW impact, loading impact, cost allocation
-       and assigned upgrade.
-
-    3. Transmission: normal/emergency ratings, pre/post-contingency
-       loading, N-1 issues, voltage violations, thermal headroom
-       where valid, overloaded facilities and operating scenarios.
-
-    4. Distribution: substation, transformer, feeder, circuit,
-       DER penetration, voltage violations, conductor limitations,
-       protection, reverse power flow and upgrades.
-
-    5. Network upgrades: assigned and contingent upgrades,
-       descriptions, affected facilities, costs, cost class,
-       lead times, dependencies and completion dates.
-
-    6. NRIS and ERIS: assess separately. Extract deliverability
-       conclusions, operating restrictions and upgrade dependencies.
-
-    7. Reactive power: power factor, leading/lagging Mvar,
-       inverter capability, STATCOM/SVC or capacitor requirements.
-
-    8. Short circuit: breaker ratings, fault duty, incremental
-       contribution, breaker replacement and report thresholds.
-
-    9. Stability: dynamic modelling, inverter models, contingencies,
-       voltage recovery and pending analysis.
-
-    10. Affected systems: tie lines, DFAX screening thresholds,
-        neighbouring utilities, notification and study requirements.
-
-    11. POI and station configuration: station arrangement,
-        breaker positions, line taps, switching stations,
-        multi-breaker requirements, land, access and ROW.
-
-    12. Cost and schedule: direct allocations, shared upgrades,
-        contingent exposure, customer facilities, estimate class,
-        lead time, critical dependencies and restudy exposure.
-
-    13. Technology implications: solar, wind, standalone BESS,
-        hybrid solar+BESS and large loads, where relevant.
-
-    14. Engineering calculations: preserve sign conventions.
-        MW impact = generator MW × DFAX expressed as a decimal.
-        Loading impact = MW impact / facility MVA rating × 100.
-        Cost allocation must follow the utility's documented method.
-        Never calculate where inputs or methodology are missing.
-
-    Do not invent DFAX, MW impact, ratings, costs, headroom,
-    available capacity, queue positions or dates.
-
-    Do not transfer another generator's DFAX to a candidate POI
-    merely because the locations are geographically close.
-
-    For BESS, distinguish charging from discharging. Do not assume
-    a generation DFAX is valid for charging.
-
-    Keep DEC and DEP data separate.
-
-    Return concise, structured evidence notes. Preserve source
-    page numbers. Identify missing or unreadable information.
-    """
-
-                    _duke_chunk_findings = []
-                    _duke_progress = st.progress(0.0)
-                    _duke_status = st.empty()
-
-                    for _chunk_index, _chunk in enumerate(
-                        _duke_chunks, start=1
-                    ):
-                        _duke_status.write(
-                            f"Analysing report section "
-                            f"{_chunk_index} of {len(_duke_chunks)}..."
-                        )
-
-                        _chunk_prompt = f"""
-    UTILITY AND PROJECT CONTEXT:
-    {_duke_project_context}
-
-    DOCUMENT SECTION {_chunk_index}/{len(_duke_chunks)}:
-
-    {_chunk}
-
-    Extract the findings using the required engineering categories.
-    Cite the source document and PDF page for every finding.
-    Do not make conclusions that require information outside
-    this document section. Identify missing data explicitly.
-    """
-
-                        _chunk_result = _duke_groq_call(
-                            _duke_extraction_prompt,
-                            _chunk_prompt,
-                            _max_tokens=900,
-                        )
-
-                        _duke_chunk_findings.append(
-                            f"\n\nEXTRACTED SECTION {_chunk_index}\n"
-                            f"{_chunk_result}"
-                        )
-
-                        _duke_progress.progress(
-                            _chunk_index / len(_duke_chunks)
-                        )
-
-                    _duke_status.write(
-                        "Combining extracted evidence into the final "
-                        "interconnection assessment..."
-                    )
-
-                    _duke_synthesis_prompt = """
-    You are the lead interconnection engineering analyst for
-    Sunstripe SELECT.
-
-    Prepare a comprehensive developer-grade Cluster Study and
-    Interconnection Intelligence Assessment for the selected
-    DEC or DEP utility using only the extracted evidence.
-
-    The final report must contain:
-
-    A. Executive interconnection intelligence summary.
-    B. Document identification, study phase, year and assumptions.
-    C. Cluster participant and generation queue intelligence.
-    D. Technology mix and project concentration by POI, station
-       and feeder, where the data supports it.
-    E. Consolidated DFAX database and ranking.
-    F. MW impact and loading impact calculations, with formulas.
-    G. Critical transmission facilities and thermal constraints.
-    H. Voltage, contingency and N-1 analysis.
-    I. Distribution feeder, transformer and DER penetration analysis.
-    J. Assigned network upgrade register.
-    K. Contingent upgrade register and dependencies.
-    L. NRIS versus ERIS assessment.
-    M. BESS charging-versus-discharging assessment, where relevant.
-    N. Reactive power and power factor requirements.
-    O. Short circuit and breaker duty assessment.
-    P. Stability and dynamic performance assessment.
-    Q. Affected-system and neighbouring utility exposure.
-    R. POI and station configuration assessment.
-    S. Multi-breaker switching station and land requirements,
-       where applicable and supported by the report.
-    T. Financial exposure: assigned, contingent, customer-owned
-       and other costs, without double counting.
-    U. Interconnection critical-path and schedule risk.
-    V. Technology-specific site analysis.
-    W. Site-specific risk matrix.
-    X. Transparent 100-point development attractiveness score,
-       using the following weights:
-       - POI suitability: 15
-       - DFAX exposure: 15
-       - Thermal and voltage: 15
-       - Upgrade and cost exposure: 20
-       - Schedule and dependencies: 15
-       - Distribution capacity: 10
-       - Protection, reactive power and stability: 5
-       - Data confidence: 5
-    Y. Potential POI ranking, where sufficient evidence exists.
-    Z. Recommended developer actions and utility questions.
-    AA. Missing data register.
-    AB. Final development recommendation:
-        PRIORITISE / ADVANCE WITH CONDITIONS /
-        HOLD FOR FURTHER STUDY / DEPRIORITISE / REJECT.
-
-    Mandatory analytical rules:
-
-    - Keep utility-reported data separate from calculations,
-      engineering interpretation and screening assumptions.
-    - Never invent missing values.
-    - Preserve DFAX sign conventions and utility cost-allocation
-      methodology.
-    - Do not confuse DFAX, MW impact, actual loading, incremental
-      loading, thermal headroom and available capacity.
-    - Do not call queue MW available grid capacity.
-    - Do not call ERIS unrestricted firm deliverability.
-    - Do not infer load-serving capacity from generator studies.
-    - Do not classify missing information as a passed study.
-    - Do not reject a site simply because information is missing.
-    - Distinguish assigned from contingent upgrades.
-    - Distinguish project-attributed cost from total cluster cost.
-    - Use only applicable report-specific thresholds.
-    - For every material finding, cite document name and PDF page.
-    - If a requested analysis cannot be supported, state exactly
-      what utility data or network model is required.
-    - Do not compare DEC and DEP findings as if their study
-      assumptions and cost bases are automatically equivalent.
-
-    The report should be detailed, technically defensible,
-    commercially useful and suitable for renewable energy
-    developers, IPPs, engineering teams and investment teams.
-    """
-
-                    _duke_evidence_text = "\n".join(
-                        _duke_chunk_findings
-                    )
-
-                    _duke_final_prompt = f"""
-    SELECTED UTILITY:
-    {_duke_code}
-
-    PROJECT SCENARIO:
-    {_duke_project_context}
-
-    UPLOADED SOURCE DOCUMENTS:
-    {", ".join(_f.name for _f in _duke_uploads)}
-
-    EXTRACTED PAGE-REFERENCED EVIDENCE:
-    {_duke_evidence_text}
-
-    Prepare the full final assessment now. Maintain source
-    traceability. Do not invent missing engineering values.
-    """
-
-                    _duke_final_report = _duke_groq_call(
-                        _duke_synthesis_prompt,
-                        _duke_final_prompt,
-                        _max_tokens=6000,
-                    )
-
-                    st.session_state[
-                        f"duke_cluster_result_{_duke_code}"
-                    ] = _duke_final_report
-
-                    st.session_state[
-                        f"duke_cluster_sources_{_duke_code}"
-                    ] = ", ".join(
-                        _f.name for _f in _duke_uploads
-                    )
-
-                    st.session_state[
-                        f"duke_cluster_image_pages_{_duke_code}"
-                    ] = _duke_image_pages
-
-                    st.session_state[
-                        f"duke_cluster_page_refs_{_duke_code}"
-                    ] = [
-                        {"Source Document": _page["source"], "PDF Page": _page["page"]}
-                        for _page in _duke_pages
-                    ]
-                    st.session_state[
-                        f"duke_cluster_project_details_{_duke_code}"
-                    ] = {
-                        "Utility": _duke_code,
-                        "Project / site name": _duke_site_name or "Not provided",
-                        "Project technology": _duke_project_type,
-                        "Project capacity (MW)": _duke_project_mw,
-                        "BESS energy capacity (MWh)": _duke_project_mwh,
-                        "Project location": _duke_project_location or "Not provided",
-                        "Potential POI": _duke_poi or "Not provided",
-                        "BESS charging power (MW)": _duke_bess_charge,
-                        "BESS discharging power (MW)": _duke_bess_discharge,
-                        "Additional assumptions": _duke_site_notes or "None provided",
-                    }
-
-                    _duke_status.success(
-                        "Cluster study analysis completed."
-                    )
-
-                except ImportError:
-                    st.error(
-                        "PDF extraction package is missing. Add "
-                        "'pdfplumber>=0.11.0' to requirements.txt "
-                        "and redeploy the app."
-                    )
-                except Exception as _duke_error:
-                    st.error(
-                        f"Could not complete the {_duke_code} analysis: "
-                        f"{_duke_error}"
-                    )
-
-            # --------------------------------------------------------
-            # DISPLAY AND DOWNLOAD FINAL REPORT
-            # --------------------------------------------------------
-            _duke_saved_result = st.session_state.get(
-                f"duke_cluster_result_{_duke_code}"
-            )
-
-            if _duke_saved_result:
-                st.markdown("---")
-                st.markdown("### 3. Cluster Study Intelligence Report")
-
-                st.caption(
-                    "Source documents: "
-                    + st.session_state.get(
-                        f"duke_cluster_sources_{_duke_code}", ""
-                    )
-                )
-
-                _duke_image_pages_saved = st.session_state.get(
-                    f"duke_cluster_image_pages_{_duke_code}", []
-                )
-
-                if _duke_image_pages_saved:
-                    st.warning(
-                        "Some PDF pages contained image-only content "
-                        "that could not be extracted as text. Review "
-                        "these pages manually before relying on the "
-                        "assessment: "
-                        + "; ".join(_duke_image_pages_saved)
-                    )
-
-                st.markdown(_duke_saved_result)
-
-                st.download_button(
-                    "Download full cluster study assessment",
-                    data=_duke_saved_result.encode("utf-8"),
-                    file_name=(
-                        f"Sunstripe_SELECT_{_duke_code}_"
-                        "Cluster_Study_Analysis.md"
-                    ),
-                    mime="text/markdown",
-                    use_container_width=True,
-                    key=f"duke_cluster_download_{_duke_code}",
-                )
-
-            # --------------------------------------------------------
-            # CLIENT DELIVERABLES — PDF, EXCEL DATABASE AND POI MAP
-            # This block is intentionally confined to the DEC / DEP workflow.
-            # --------------------------------------------------------
-            _duke_saved_result = st.session_state.get(
-                f"duke_cluster_result_{_duke_code}"
-            )
-
-            if _duke_saved_result:
-                st.markdown("---")
-                st.markdown("### 4. Client deliverables")
-                st.caption(
-                    "Generate the executive engineering report, structured "
-                    "interconnection workbook and geographic POI / constraint map "
-                    "from the report and source datasets currently loaded for this utility."
-                )
-
-                _deliverable_tab_pdf, _deliverable_tab_excel, _deliverable_tab_map = st.tabs([
-                    "Executive engineering report (PDF)",
-                    "Interconnection database (Excel)",
-                    "POI and constraint map",
-                ])
-
-                # Build source tables only from data actually loaded in the existing workflow.
-                _deliverable_poi_df = locals().get("_duke_df")
-                if not isinstance(_deliverable_poi_df, pd.DataFrame):
-                    _deliverable_poi_df = pd.DataFrame()
-                _deliverable_constraints_df = locals().get("_duke_constraints_df")
-                if not isinstance(_deliverable_constraints_df, pd.DataFrame):
-                    _deliverable_constraints_df = pd.DataFrame()
-                _deliverable_queue_df = locals().get("queue_data")
-                if not isinstance(_deliverable_queue_df, pd.DataFrame):
-                    _deliverable_queue_df = pd.DataFrame()
-
-                def _deliverable_export_frame(_frame):
-                    """Remove UI-only fields and convert complex cells to Excel-safe text."""
-                    if not isinstance(_frame, pd.DataFrame) or _frame.empty:
-                        return pd.DataFrame()
-                    _clean = _frame.copy()
-                    _internal_cols = [
-                        _c for _c in _clean.columns
-                        if str(_c).startswith("_sunstripe_")
-                        and str(_c) not in {"_sunstripe_map_lat", "_sunstripe_map_lon"}
-                    ]
-                    if _internal_cols:
-                        _clean = _clean.drop(columns=_internal_cols, errors="ignore")
-                    if "_sunstripe_map_lat" in _clean.columns:
-                        _clean["Latitude (mapped)"] = _clean["_sunstripe_map_lat"]
-                        _clean = _clean.drop(columns=["_sunstripe_map_lat"])
-                    if "_sunstripe_map_lon" in _clean.columns:
-                        _clean["Longitude (mapped)"] = _clean["_sunstripe_map_lon"]
-                        _clean = _clean.drop(columns=["_sunstripe_map_lon"])
-                    for _column in _clean.columns:
-                        if _clean[_column].dtype == "object":
-                            _clean[_column] = _clean[_column].map(
-                                lambda _v: json.dumps(_v, ensure_ascii=False, default=str)
-                                if isinstance(_v, (dict, list, tuple, set)) else _v
-                            )
-                    return _clean
-
-                def _deliverable_has_value(_value):
-                    if _value is None:
-                        return False
-                    try:
-                        if pd.isna(_value):
-                            return False
-                    except (TypeError, ValueError):
-                        pass
-                    return str(_value).strip().lower() not in {"", "nan", "none", "null", "n/a"}
-
-                def _deliverable_parse_report_tables(_markdown):
-                    """Read Markdown tables from the AI assessment without inventing rows."""
-                    _lines = str(_markdown or "").splitlines()
-                    _heading = "Assessment findings"
-                    _found = []
-                    _index = 0
-
-                    def _split_markdown_row(_line):
-                        return [
-                            _cell.strip().replace("<br>", " ").replace("<br/>", " ")
-                            for _cell in _line.strip().strip("|").split("|")
-                        ]
-
-                    while _index < len(_lines):
-                        _line = _lines[_index].strip()
-                        _heading_match = re.match(r"^#{1,6}\s*(.+)$", _line)
-                        if _heading_match:
-                            _heading = re.sub(r"[*_`]", "", _heading_match.group(1)).strip()
-                        elif "|" not in _line and len(_line) < 140 and any(
-                            _term in _line.lower()
-                            for _term in ("dfax", "upgrade", "cost", "financial exposure", "cluster participant", "project queue", "constraint", "contingency")
-                        ):
-                            _heading = re.sub(r"[*_`]", "", _line).strip().strip(":")
-                        if (
-                            "|" in _line
-                            and _index + 1 < len(_lines)
-                            and "|" in _lines[_index + 1]
-                        ):
-                            _headers = _split_markdown_row(_line)
-                            _separator = _split_markdown_row(_lines[_index + 1].strip())
-                            _is_separator = (
-                                len(_headers) >= 2
-                                and len(_separator) == len(_headers)
-                                and all(re.fullmatch(r":?-{3,}:?", _cell.replace(" ", "")) for _cell in _separator)
-                            )
-                            if _is_separator:
-                                _rows = []
-                                _index += 2
-                                while _index < len(_lines) and "|" in _lines[_index]:
-                                    _cells = _split_markdown_row(_lines[_index].strip())
-                                    if len(_cells) == len(_headers):
-                                        _rows.append(_cells)
-                                    _index += 1
-                                if _rows:
-                                    _table = pd.DataFrame(_rows, columns=_headers)
-                                    _table["Assessment Section"] = _heading
-                                    _found.append((_heading, _table))
-                                continue
-                        _index += 1
-                    return _found
-
-                _deliverable_report_tables = _deliverable_parse_report_tables(_duke_saved_result)
-                _deliverable_report_constraint_frames = [
-                    _frame.copy()
-                    for _heading, _frame in _deliverable_report_tables
-                    if any(
-                        _term in re.sub(r"[^a-z0-9]+", " ", str(_heading) + " " + " ".join(map(str, _frame.columns))).lower()
-                        for _term in ("constraint", "contingency", "monitored facility", "facility loading")
-                    )
-                ]
-                _deliverable_report_queue_frames = [
-                    _frame.copy()
-                    for _heading, _frame in _deliverable_report_tables
-                    if any(
-                        _term in re.sub(r"[^a-z0-9]+", " ", str(_heading) + " " + " ".join(map(str, _frame.columns))).lower()
-                        for _term in ("queue", "cluster participant", "project participant")
-                    )
-                ]
-
-                def _deliverable_build_register(_tables, _trigger_terms, _context_terms):
-                    """Extract rows with source-populated register fields; never synthesize values."""
-                    _parts = []
-                    for _table_name, _raw_frame in _tables:
-                        if not isinstance(_raw_frame, pd.DataFrame) or _raw_frame.empty:
-                            continue
-                        _trigger_cols = [
-                            _c for _c in _raw_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in _trigger_terms)
-                        ]
-                        if not _trigger_cols:
-                            continue
-                        _context_cols = [
-                            _c for _c in _raw_frame.columns
-                            if _c in _trigger_cols or any(
-                                _term in re.sub(r"[^a-z0-9]", "", str(_c).lower())
-                                for _term in _context_terms
-                            )
-                        ]
-                        _matched = _raw_frame[_raw_frame[_trigger_cols].apply(
-                            lambda _row: any(_deliverable_has_value(_value) for _value in _row), axis=1
-                        )].copy()
-                        if not _matched.empty:
-                            _matched.insert(0, "Source Table", _table_name)
-                            _parts.append(_matched[_matched.columns[:1].tolist() + _context_cols])
-                    if _parts:
-                        return _deliverable_export_frame(pd.concat(_parts, ignore_index=True, sort=False))
-                    return pd.DataFrame({"Status": ["No matching populated fields were found in the uploaded source tables."]})
-
-                _deliverable_sources = st.session_state.get(
-                    f"duke_cluster_sources_{_duke_code}", ""
-                )
-                _deliverable_project_details = st.session_state.get(
-                    f"duke_cluster_project_details_{_duke_code}", {}
-                )
-                if not isinstance(_deliverable_project_details, dict):
-                    _deliverable_project_details = {}
-                _deliverable_source_files = [
-                    _name.strip() for _name in str(_deliverable_sources).split(",") if _name.strip()
-                ]
-                _deliverable_page_refs = st.session_state.get(
-                    f"duke_cluster_page_refs_{_duke_code}", []
-                )
-                _deliverable_reference_rows = list(_deliverable_page_refs) if _deliverable_page_refs else []
-                if not _deliverable_reference_rows:
-                    _deliverable_reference_rows = [
-                        {
-                            "Source Document": _name,
-                            "PDF Page": "Page citations are embedded in the assessment report",
-                        }
-                        for _name in _deliverable_source_files
-                    ]
-                if _deliverable_reference_rows:
-                    _deliverable_reference_rows = [
-                        {**_row, "Utility": _duke_code, "Reference Note": "Page-level source traceability is cited in the cluster assessment."}
-                        for _row in _deliverable_reference_rows
-                    ]
-                else:
-                    _deliverable_reference_rows = [{
-                        "Utility": _duke_code,
-                        "Source Document": "Not available",
-                        "PDF Page": "Not available",
-                        "Reference Note": "No source-document reference index was saved.",
-                    }]
-
-                with _deliverable_tab_pdf:
-                    st.markdown("#### Executive engineering report")
-                    st.caption(
-                        "Includes the project decision summary, technical findings, "
-                        "risk and upgrade exposure, source documents and final recommendation."
-                    )
-                    st.write(
-                        "The PDF reproduces the completed cluster-study assessment and "
-                        "the project assumptions entered above."
-                    )
-
-                    _pdf_project_fields = [
-                        ("Utility", _duke_code),
-                        ("Project / site name", _deliverable_project_details.get("Project / site name", "Not provided")),
-                        ("Project technology", _deliverable_project_details.get("Project technology", "Not provided")),
-                        ("Project capacity (MW)", _deliverable_project_details.get("Project capacity (MW)", "Not provided")),
-                        ("BESS energy capacity (MWh)", _deliverable_project_details.get("BESS energy capacity (MWh)", "Not provided")),
-                        ("Project location", _deliverable_project_details.get("Project location", "Not provided")),
-                        ("Potential POI", _deliverable_project_details.get("Potential POI", "Not provided")),
-                        ("BESS charging power (MW)", _deliverable_project_details.get("BESS charging power (MW)", "Not provided")),
-                        ("BESS discharging power (MW)", _deliverable_project_details.get("BESS discharging power (MW)", "Not provided")),
-                        ("Additional assumptions", _deliverable_project_details.get("Additional assumptions", "None provided")),
-                        ("Source documents", _deliverable_sources or "Not available"),
-                    ]
-
-                    if st.button(
-                        "Prepare executive engineering PDF",
-                        use_container_width=True,
-                        key=f"duke_prepare_client_pdf_{_duke_code}",
-                    ):
-                        try:
-                            import unicodedata
-
-                            class _SunstripeClientPDF(FPDF):
-                                def footer(self):
-                                    self.set_y(-12)
-                                    self.set_font("Helvetica", "", 8)
-                                    self.set_text_color(105, 105, 112)
-                                    self.cell(0, 6, f"Sunstripe SELECT | {_duke_code} | Page {self.page_no()}", align="C")
-
-                            def _pdf_safe_text(_value):
-                                _normal = unicodedata.normalize("NFKD", str(_value))
-                                return _normal.encode("latin-1", "replace").decode("latin-1")
-
-                            _client_pdf = _SunstripeClientPDF()
-                            _client_pdf.set_title(f"Sunstripe SELECT {_duke_code} Cluster Study Assessment")
-                            _client_pdf.set_author("Sunstripe SELECT")
-                            _client_pdf.set_margins(15, 15, 15)
-                            _client_pdf.set_auto_page_break(auto=True, margin=17)
-                            _client_pdf.add_page()
-                            _client_pdf.set_fill_color(5, 7, 20)
-                            _client_pdf.set_text_color(255, 255, 255)
-                            _client_pdf.set_font("Helvetica", "B", 19)
-                            _client_pdf.cell(0, 12, _pdf_safe_text("SUNSTRIPE SELECT"), ln=1)
-                            _client_pdf.set_text_color(232, 57, 45)
-                            _client_pdf.set_font("Helvetica", "B", 14)
-                            _client_pdf.multi_cell(0, 8, _pdf_safe_text(f"{_duke_code} Cluster Study & Interconnection Intelligence Assessment"), new_x="LMARGIN", new_y="NEXT")
-                            _client_pdf.set_text_color(70, 70, 78)
-                            _client_pdf.set_font("Helvetica", "", 9)
-                            _client_pdf.multi_cell(0, 5, _pdf_safe_text(f"Generated {datetime.now().strftime('%Y-%m-%d %H:%M')} | Source documents: {_deliverable_sources or 'Not available'}"), new_x="LMARGIN", new_y="NEXT")
-                            _client_pdf.ln(3)
-
-                            _client_pdf.set_text_color(5, 7, 20)
-                            _client_pdf.set_font("Helvetica", "B", 12)
-                            _client_pdf.cell(0, 8, _pdf_safe_text("Project details and assumptions"), ln=1)
-                            _client_pdf.set_font("Helvetica", "", 9)
-                            for _field, _value in _pdf_project_fields:
-                                _client_pdf.set_font("Helvetica", "B", 9)
-                                _client_pdf.write(5, _pdf_safe_text(f"{_field}: "))
-                                _client_pdf.set_font("Helvetica", "", 9)
-                                _client_pdf.multi_cell(0, 5, _pdf_safe_text(_value), new_x="LMARGIN", new_y="NEXT")
-                            _client_pdf.ln(3)
-                            _client_pdf.set_font("Helvetica", "B", 13)
-                            _client_pdf.set_text_color(232, 57, 45)
-                            _client_pdf.cell(0, 9, _pdf_safe_text("Cluster study intelligence assessment"), ln=1)
-
-                            for _report_line in str(_duke_saved_result).splitlines():
-                                _trimmed = _report_line.strip()
-                                if not _trimmed:
-                                    _client_pdf.ln(2)
-                                    continue
-                                if _trimmed.startswith("```") or re.fullmatch(r"[-|: ]{3,}", _trimmed):
-                                    continue
-                                _heading_match = re.match(r"^(#{1,6})\s*(.*)$", _trimmed)
-                                if _heading_match:
-                                    _client_pdf.ln(2)
-                                    _client_pdf.set_text_color(5, 7, 20)
-                                    _client_pdf.set_font("Helvetica", "B", max(10, 14 - len(_heading_match.group(1))))
-                                    _client_pdf.multi_cell(0, 6, _pdf_safe_text(re.sub(r"[*_`]", "", _heading_match.group(2))), new_x="LMARGIN", new_y="NEXT")
-                                    _client_pdf.set_font("Helvetica", "", 9)
-                                    continue
-                                _body = re.sub(r"[*_`]", "", _trimmed)
-                                _body = _body.replace("|", "  |  ")
-                                if _body.startswith(("- ", "* ")):
-                                    _body = "- " + _body[2:]
-                                _client_pdf.set_text_color(35, 35, 42)
-                                _client_pdf.set_font("Helvetica", "", 8.5)
-                                _client_pdf.multi_cell(0, 4.7, _pdf_safe_text(_body), new_x="LMARGIN", new_y="NEXT")
-
-                            _client_pdf.ln(3)
-                            _client_pdf.set_font("Helvetica", "B", 9)
-                            _client_pdf.set_text_color(160, 35, 30)
-                            _client_pdf.multi_cell(
-                                0, 5,
-                                _pdf_safe_text(
-                                    "Engineering reliance note: This assessment is based on uploaded documents and available source tables. "
-                                    "It is not a substitute for utility-approved studies, validated network models or independent engineering review. "
-                                    "Missing data is not evidence of available capacity or a passed study."
-                                ),
-                                new_x="LMARGIN",
-                                new_y="NEXT",
-                            )
-                            _pdf_output = _client_pdf.output(dest="S")
-                            _pdf_bytes = _pdf_output.encode("latin-1") if isinstance(_pdf_output, str) else bytes(_pdf_output)
-                            st.session_state[f"duke_client_pdf_{_duke_code}"] = _pdf_bytes
-                            st.success("Executive engineering PDF prepared.")
-                        except Exception as _pdf_error:
-                            st.error(f"Could not prepare the PDF: {_pdf_error}")
-
-                    _saved_pdf_bytes = st.session_state.get(f"duke_client_pdf_{_duke_code}")
-                    if _saved_pdf_bytes:
-                        st.download_button(
-                            "Download executive engineering report (PDF)",
-                            data=_saved_pdf_bytes,
-                            file_name=f"Sunstripe_SELECT_{_duke_code}_Executive_Engineering_Report.pdf",
-                            mime="application/pdf",
-                            use_container_width=True,
-                            key=f"duke_download_client_pdf_{_duke_code}",
-                        )
-
-                with _deliverable_tab_excel:
-                    st.markdown("#### Interconnection database")
-                    st.caption(
-                        "One workbook with source-backed DFAX, facility, queue, "
-                        "upgrade, cost, POI and source-reference registers."
-                    )
-                    if st.button(
-                        "Prepare interconnection Excel workbook",
-                        use_container_width=True,
-                        key=f"duke_prepare_client_excel_{_duke_code}",
-                    ):
-                        try:
-                            _tables_for_registers = [
-                                ("POI Study Data", _deliverable_poi_df),
-                                ("Facility Constraints", _deliverable_constraints_df),
-                                ("Project Queue", _deliverable_queue_df),
-                            ]
-                            _report_queue_frames = []
-                            _report_constraint_frames = []
-                            for _report_heading, _report_table in _deliverable_report_tables:
-                                _heading_and_columns = (
-                                    str(_report_heading) + " " + " ".join(map(str, _report_table.columns))
-                                ).lower()
-                                _normalised_report_text = re.sub(r"[^a-z0-9]+", " ", _heading_and_columns)
-                                _register_table = _report_table.copy()
-                                if "dfax" in _normalised_report_text:
-                                    _register_table["DFAX assessment section"] = _report_heading
-                                    _tables_for_registers.append((f"AI report: {_report_heading}", _register_table))
-                                if any(_term in _normalised_report_text for _term in ("upgrade", "reinforcement", "network modification")):
-                                    _register_table["Upgrade assessment section"] = _report_heading
-                                    _tables_for_registers.append((f"AI report: {_report_heading}", _register_table))
-                                if any(_term in _normalised_report_text for _term in ("cost", "financial", "allocation", "estimate")):
-                                    _register_table["Cost assessment section"] = _report_heading
-                                    _tables_for_registers.append((f"AI report: {_report_heading}", _register_table))
-                                if any(_term in _normalised_report_text for _term in ("queue", "cluster participant", "project participant")):
-                                    _report_queue_frames.append(_report_table.copy())
-                                if any(_term in _normalised_report_text for _term in ("constraint", "contingency", "monitored facility", "facility loading")):
-                                    _report_constraint_frames.append(_report_table.copy())
-                            _deliverable_report_constraint_frames = _report_constraint_frames
-                            _dfax_register = _deliverable_build_register(
-                                _tables_for_registers,
-                                ("dfax",),
-                                ("facility", "contingency", "generator", "project", "poi", "bus", "voltage", "rating", "loading", "impact", "source", "page"),
-                            )
-                            _upgrade_register = _deliverable_build_register(
-                                _tables_for_registers,
-                                ("upgrade", "reinforcement", "networkmodification"),
-                                ("facility", "contingency", "project", "poi", "bus", "description", "cost", "mw", "mva", "voltage", "schedule", "leadtime", "source", "page"),
-                            )
-                            _cost_register = _deliverable_build_register(
-                                _tables_for_registers,
-                                ("cost", "estimate", "allocation", "amount", "budget", "usd", "dollar"),
-                                ("facility", "contingency", "project", "poi", "bus", "upgrade", "description", "category", "class", "share", "source", "page"),
-                            )
-
-                            _poi_export = _deliverable_export_frame(_deliverable_poi_df)
-                            _constraint_source_frames = [
-                                _frame for _frame in [_deliverable_constraints_df] + _report_constraint_frames
-                                if isinstance(_frame, pd.DataFrame) and not _frame.empty
-                            ]
-                            _queue_source_frames = [
-                                _frame for _frame in [_deliverable_queue_df] + _report_queue_frames
-                                if isinstance(_frame, pd.DataFrame) and not _frame.empty
-                            ]
-                            _constraint_combined = pd.concat(_constraint_source_frames, ignore_index=True, sort=False) if _constraint_source_frames else pd.DataFrame()
-                            _queue_combined = pd.concat(_queue_source_frames, ignore_index=True, sort=False) if _queue_source_frames else pd.DataFrame()
-                            _constraint_export = _deliverable_export_frame(_constraint_combined)
-                            _queue_export = _deliverable_export_frame(_queue_combined)
-                            if _poi_export.empty:
-                                _poi_export = pd.DataFrame({"Status": ["No POI study dataset was loaded for this utility."]})
-                            if _constraint_export.empty:
-                                _constraint_export = pd.DataFrame({"Status": ["No separate monitored-facility / contingency table was loaded."]})
-                            if _queue_export.empty:
-                                _queue_export = pd.DataFrame({"Status": ["No project queue file was loaded in the interconnection queue uploader."]})
-                            _reference_export = _deliverable_export_frame(pd.DataFrame(_deliverable_reference_rows))
-                            _overview_export = pd.DataFrame([
-                                {"Field": "Utility", "Value": _duke_code},
-                                {"Field": "Project / site", "Value": _deliverable_project_details.get("Project / site name", "Not provided")},
-                                {"Field": "Technology", "Value": _deliverable_project_details.get("Project technology", "Not provided")},
-                                {"Field": "Project capacity (MW)", "Value": _deliverable_project_details.get("Project capacity (MW)", "Not provided")},
-                                {"Field": "Project energy capacity (MWh)", "Value": _deliverable_project_details.get("BESS energy capacity (MWh)", "Not provided")},
-                                {"Field": "Project location", "Value": _deliverable_project_details.get("Project location", "Not provided")},
-                                {"Field": "Potential POI", "Value": _deliverable_project_details.get("Potential POI", "Not provided")},
-                                {"Field": "Source documents", "Value": _deliverable_sources or "Not available"},
-                                {"Field": "Engineering assessment", "Value": "See PDF / in-app cluster report. Missing source data is not inferred."},
-                            ])
-
-                            from openpyxl.styles import Alignment as _XLAlignment, Font as _XLFont, PatternFill as _XLPatternFill
-
-                            _excel_buffer = io.BytesIO()
-                            with pd.ExcelWriter(_excel_buffer, engine="openpyxl") as _writer:
-                                _overview_export.to_excel(_writer, sheet_name="Project Overview", index=False)
-                                _dfax_register.to_excel(_writer, sheet_name="DFAX Register", index=False)
-                                _constraint_export.to_excel(_writer, sheet_name="Facility Constraints", index=False)
-                                _queue_export.to_excel(_writer, sheet_name="Project Queue", index=False)
-                                _upgrade_register.to_excel(_writer, sheet_name="Upgrade Register", index=False)
-                                _cost_register.to_excel(_writer, sheet_name="Cost Register", index=False)
-                                _poi_export.to_excel(_writer, sheet_name="POI Study Data", index=False)
-                                _reference_export.to_excel(_writer, sheet_name="Source References", index=False)
-                                for _sheet in _writer.book.worksheets:
-                                    _sheet.freeze_panes = "A2"
-                                    _sheet.auto_filter.ref = _sheet.dimensions
-                                    for _cells in _sheet.columns:
-                                        _max_len = max(
-                                            (len(str(_cell.value)) if _cell.value is not None else 0 for _cell in _cells),
-                                            default=10,
-                                        )
-                                        _sheet.column_dimensions[_cells[0].column_letter].width = min(max(_max_len + 2, 12), 48)
-                                    for _cell in _sheet[1]:
-                                        _cell.font = _XLFont(name="Inter", size=10, bold=True, color="FFFFFF")
-                                        _cell.fill = _XLPatternFill("solid", fgColor="050714")
-                                        _cell.alignment = _XLAlignment(wrap_text=True, vertical="center")
-                                    _sheet.row_dimensions[1].height = 30
-                            _excel_buffer.seek(0)
-                            st.session_state[f"duke_client_excel_{_duke_code}"] = _excel_buffer.getvalue()
-                            st.success("Interconnection database workbook prepared.")
-                        except Exception as _excel_error:
-                            st.error(f"Could not prepare the Excel workbook: {_excel_error}")
-
-                    _saved_excel_bytes = st.session_state.get(f"duke_client_excel_{_duke_code}")
-                    if _saved_excel_bytes:
-                        st.download_button(
-                            "Download interconnection database (Excel)",
-                            data=_saved_excel_bytes,
-                            file_name=f"Sunstripe_SELECT_{_duke_code}_Interconnection_Database.xlsx",
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            use_container_width=True,
-                            key=f"duke_download_client_excel_{_duke_code}",
-                        )
-                    st.caption(
-                        "Registers are populated only from the loaded source tables. "
-                        "If a DFAX, upgrade or cost register has no matching source fields, "
-                        "the workbook says so rather than creating values."
-                    )
-
-                with _deliverable_tab_map:
-                    st.markdown("#### POI and network constraint map")
-                    st.caption(
-                        "Maps candidate project coordinates, POI / substation records, "
-                        "monitored constraints and transmission geometry only where "
-                        "verified geographic data is available in the uploaded sources."
-                    )
-
-                    def _deliverable_project_coordinates(_text):
-                        """Accept only explicitly labelled latitude/longitude coordinates."""
-                        _value = str(_text or "")
-                        _patterns = [
-                            r"lat(?:itude)?\s*[:=]\s*(-?\d+(?:\.\d+)?)\D{1,35}lon(?:gitude)?\s*[:=]\s*(-?\d+(?:\.\d+)?)",
-                            r"(?:coordinates?|coords?)\s*[:=]\s*(-?\d+(?:\.\d+)?)\s*[,;/]\s*(-?\d+(?:\.\d+)?)",
-                        ]
-                        for _pattern in _patterns:
-                            _match = re.search(_pattern, _value, flags=re.IGNORECASE)
-                            if _match:
-                                try:
-                                    _lat, _lon = float(_match.group(1)), float(_match.group(2))
-                                except (TypeError, ValueError):
-                                    continue
-                                if -90 <= _lat <= 90 and -180 <= _lon <= 180:
-                                    return _lat, _lon
-                        return None
-
-                    _poi_map_frame = locals().get("_duke_map_rows")
-                    if not isinstance(_poi_map_frame, pd.DataFrame) or _poi_map_frame.empty:
-                        _poi_map_frame = _deliverable_poi_df.copy()
-                        if not _poi_map_frame.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_poi_map_frame.columns):
-                            _poi_map_frame = _poi_map_frame[
-                                pd.to_numeric(_poi_map_frame["_sunstripe_map_lat"], errors="coerce").between(-90, 90)
-                                & pd.to_numeric(_poi_map_frame["_sunstripe_map_lon"], errors="coerce").between(-180, 180)
-                            ].copy()
-                        elif not _poi_map_frame.empty:
-                            _poi_map_frame = pd.DataFrame()
-
-                    # Map queue projects only when coordinates are present or can be
-                    # joined by an exact POI / bus / substation identifier match.
-                    _queue_map_frames = [
-                        _frame for _frame in [_deliverable_queue_df] + _deliverable_report_queue_frames
-                        if isinstance(_frame, pd.DataFrame) and not _frame.empty
-                    ]
-                    _queue_map_frame = pd.concat(_queue_map_frames, ignore_index=True, sort=False) if _queue_map_frames else pd.DataFrame()
-                    _queue_lat_col = next((
-                        _c for _c in _queue_map_frame.columns
-                        if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"latitude", "lat", "projectlatitude", "facilitylatitude", "plantlatitude"}
-                        or "latitude" in re.sub(r"[^a-z0-9]", "", str(_c).lower())
-                    ), None) if not _queue_map_frame.empty else None
-                    _queue_lon_col = next((
-                        _c for _c in _queue_map_frame.columns
-                        if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"longitude", "lon", "lng", "projectlongitude", "facilitylongitude", "plantlongitude"}
-                        or "longitude" in re.sub(r"[^a-z0-9]", "", str(_c).lower())
-                    ), None) if not _queue_map_frame.empty else None
-                    if not _queue_map_frame.empty:
-                        if _queue_lat_col and _queue_lon_col:
-                            _queue_map_frame["_deliverable_lat"] = pd.to_numeric(_queue_map_frame[_queue_lat_col], errors="coerce")
-                            _queue_map_frame["_deliverable_lon"] = pd.to_numeric(_queue_map_frame[_queue_lon_col], errors="coerce")
-                        elif not _poi_map_frame.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_poi_map_frame.columns):
-                            _queue_poi_col = next((
-                                _c for _c in _queue_map_frame.columns
-                                if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("poiname", "pointofinterconnection", "substation", "interconnectionpoint", "poi", "busnumber", "busid"))
-                            ), None)
-                            _poi_match_cols = [
-                                _c for _c in (locals().get("_duke_name_col"), locals().get("_duke_bus_col"))
-                                if _c and _c in _poi_map_frame.columns
-                            ]
-                            _queue_coordinate_lookup = {}
-                            for _poi_match_col in _poi_match_cols:
-                                for _, _poi_match_row in _poi_map_frame.iterrows():
-                                    _join_key = str(_poi_match_row.get(_poi_match_col, "")).strip().casefold()
-                                    _join_lat = pd.to_numeric(pd.Series([_poi_match_row.get("_sunstripe_map_lat")]), errors="coerce").iloc[0]
-                                    _join_lon = pd.to_numeric(pd.Series([_poi_match_row.get("_sunstripe_map_lon")]), errors="coerce").iloc[0]
-                                    if _join_key and pd.notna(_join_lat) and pd.notna(_join_lon):
-                                        _queue_coordinate_lookup.setdefault(_join_key, (float(_join_lat), float(_join_lon)))
-                            if _queue_poi_col and _queue_coordinate_lookup:
-                                _queue_join_values = _queue_map_frame[_queue_poi_col].astype(str).str.strip().str.casefold()
-                                _queue_joined = _queue_join_values.map(_queue_coordinate_lookup)
-                                _queue_map_frame["_deliverable_lat"] = _queue_joined.map(lambda _v: _v[0] if isinstance(_v, tuple) else np.nan)
-                                _queue_map_frame["_deliverable_lon"] = _queue_joined.map(lambda _v: _v[1] if isinstance(_v, tuple) else np.nan)
-                        if {"_deliverable_lat", "_deliverable_lon"}.issubset(_queue_map_frame.columns):
-                            _queue_map_frame = _queue_map_frame[
-                                _queue_map_frame["_deliverable_lat"].between(-90, 90)
-                                & _queue_map_frame["_deliverable_lon"].between(-180, 180)
-                            ].copy()
-                        else:
-                            _queue_map_frame = pd.DataFrame()
-
-                    _map_default_center = [35.45, -80.85] if _duke_code == "DEC" else [35.72, -78.78]
-                    _map_locations = []
-                    if not _queue_map_frame.empty:
-                        _map_locations.extend([
-                            [float(_lat), float(_lon)]
-                            for _lat, _lon in zip(_queue_map_frame["_deliverable_lat"], _queue_map_frame["_deliverable_lon"])
-                            if pd.notna(_lat) and pd.notna(_lon)
-                        ])
-                    if not _poi_map_frame.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_poi_map_frame.columns):
-                        _map_locations.extend([
-                            [float(_lat), float(_lon)]
-                            for _lat, _lon in zip(
-                                pd.to_numeric(_poi_map_frame["_sunstripe_map_lat"], errors="coerce"),
-                                pd.to_numeric(_poi_map_frame["_sunstripe_map_lon"], errors="coerce"),
-                            )
-                            if pd.notna(_lat) and pd.notna(_lon) and -90 <= float(_lat) <= 90 and -180 <= float(_lon) <= 180
-                        ])
-                    _project_coords = _deliverable_project_coordinates(
-                        " ".join([
-                            str(_deliverable_project_details.get("Additional assumptions", "")),
-                            str(_deliverable_project_details.get("Project location", "")),
-                        ])
-                    )
-                    if _project_coords:
-                        _map_locations.append([_project_coords[0], _project_coords[1]])
-                    _map_center = [
-                        float(np.mean([_point[0] for _point in _map_locations])),
-                        float(np.mean([_point[1] for _point in _map_locations])),
-                    ] if _map_locations else _map_default_center
-
-                    _client_map = folium.Map(
-                        location=_map_center,
-                        zoom_start=7 if _map_locations else 6,
-                        tiles="OpenStreetMap",
-                        control_scale=True,
-                        prefer_canvas=True,
-                    )
-                    from folium.plugins import Fullscreen, MeasureControl
-                    from html import escape as _deliverable_html_escape
-                    Fullscreen(position="topright", title="Expand map", title_cancel="Exit fullscreen").add_to(_client_map)
-                    MeasureControl(position="topleft", primary_length_unit="kilometers").add_to(_client_map)
-
-                    _project_layer = folium.FeatureGroup(name="Candidate project", show=True)
-                    _queue_project_layer = folium.FeatureGroup(name="Cluster queue projects", show=True)
-                    _poi_layer = folium.FeatureGroup(name="POI / substations", show=True)
-                    _constraint_layer = folium.FeatureGroup(name="Monitored constraints", show=True)
-                    _transmission_layer = folium.FeatureGroup(name="Transmission facilities", show=True)
-
-                    if _project_coords:
-                        folium.Marker(
-                            location=[_project_coords[0], _project_coords[1]],
-                            tooltip="Candidate project site",
-                            popup=folium.Popup(_deliverable_html_escape(str(_deliverable_project_details.get("Project / site name", "Candidate project"))), max_width=280),
-                            icon=folium.Icon(color="red", icon="star"),
-                        ).add_to(_project_layer)
-
-                    _mapped_queue_count = 0
-                    if not _queue_map_frame.empty:
-                        _queue_project_col = next((
-                            _c for _c in _queue_map_frame.columns
-                            if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"projectname", "project", "facilityname", "name"}
-                        ), None)
-                        _queue_id_col = next((
-                            _c for _c in _queue_map_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("projectid", "queueid", "requestid", "interconnectionid"))
-                        ), None)
-                        _queue_tech_col = next((
-                            _c for _c in _queue_map_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("technology", "fuel", "resource"))
-                        ), None)
-                        _queue_capacity_col_map = next((
-                            _c for _c in _queue_map_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("requestedmw", "capacitymw", "projectmw", "interconnectionmw"))
-                        ), None)
-                        _queue_status_col_map = next((
-                            _c for _c in _queue_map_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("status", "queuestatus", "studyphase"))
-                        ), None)
-                        _queue_poi_col_map = next((
-                            _c for _c in _queue_map_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("poiname", "pointofinterconnection", "substation", "poi"))
-                        ), None)
-                        for _queue_idx, _queue_row in _queue_map_frame.head(3000).iterrows():
-                            _queue_name = str(_queue_row.get(_queue_project_col, f"Queue project {_queue_idx + 1}")) if _queue_project_col else f"Queue project {_queue_idx + 1}"
-                            _queue_popup = ["<b>" + _deliverable_html_escape(_queue_name) + "</b>"]
-                            for _field in (_queue_id_col, _queue_tech_col, _queue_capacity_col_map, _queue_status_col_map, _queue_poi_col_map):
-                                if _field and _deliverable_has_value(_queue_row.get(_field)):
-                                    _queue_popup.append(f"<br><b>{_deliverable_html_escape(str(_field))}:</b> {_deliverable_html_escape(str(_queue_row.get(_field)))}")
-                            folium.CircleMarker(
-                                location=[float(_queue_row["_deliverable_lat"]), float(_queue_row["_deliverable_lon"])],
-                                radius=5, color="#7352A3", fill=True, fill_color="#7352A3", fill_opacity=0.82,
-                                tooltip=_deliverable_html_escape(_queue_name),
-                                popup=folium.Popup("".join(_queue_popup), max_width=380),
-                            ).add_to(_queue_project_layer)
-                            _mapped_queue_count += 1
-
-                    _mapped_poi_count = 0
-                    if not _poi_map_frame.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_poi_map_frame.columns):
-                        _poi_name_field = locals().get("_duke_name_col")
-                        _poi_type_field = next((
-                            _c for _c in _poi_map_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("facilitytype", "assettype", "pointtype", "type"))
-                        ), None)
-                        for _poi_idx, _poi_row in _poi_map_frame.head(3000).iterrows():
-                            _lat = pd.to_numeric(pd.Series([_poi_row.get("_sunstripe_map_lat")]), errors="coerce").iloc[0]
-                            _lon = pd.to_numeric(pd.Series([_poi_row.get("_sunstripe_map_lon")]), errors="coerce").iloc[0]
-                            if pd.isna(_lat) or pd.isna(_lon) or not (-90 <= float(_lat) <= 90 and -180 <= float(_lon) <= 180):
-                                continue
-                            _poi_name = str(_poi_row.get(_poi_name_field, f"POI record {_poi_idx + 1}")) if _poi_name_field else f"POI record {_poi_idx + 1}"
-                            _poi_type = str(_poi_row.get(_poi_type_field, "")) if _poi_type_field else ""
-                            _is_substation = "substation" in (_poi_name + " " + _poi_type).lower() or "station" in (_poi_name + " " + _poi_type).lower()
-                            _popup_fields = []
-                            for _field in list(_poi_map_frame.columns):
-                                if str(_field).startswith("_sunstripe_"):
-                                    continue
-                                _value = _poi_row.get(_field)
-                                if _deliverable_has_value(_value):
-                                    _popup_fields.append(f"<br><b>{_deliverable_html_escape(str(_field))}:</b> {_deliverable_html_escape(str(_value))}")
-                                if len(_popup_fields) >= 6:
-                                    break
-                            folium.CircleMarker(
-                                location=[float(_lat), float(_lon)],
-                                radius=6,
-                                color="#236B9B" if not _is_substation else "#D28B24",
-                                fill=True,
-                                fill_color="#236B9B" if not _is_substation else "#D28B24",
-                                fill_opacity=0.88,
-                                tooltip=_deliverable_html_escape(_poi_name),
-                                popup=folium.Popup("<b>" + _deliverable_html_escape(_poi_name) + "</b>" + "".join(_popup_fields), max_width=380),
-                            ).add_to(_poi_layer)
-                            _mapped_poi_count += 1
-
-                    _mapped_constraint_count = 0
-                    _constraint_map_frames = [
-                        _frame for _frame in [_deliverable_constraints_df] + _deliverable_report_constraint_frames
-                        if isinstance(_frame, pd.DataFrame) and not _frame.empty
-                    ]
-                    _constraint_frame = pd.concat(_constraint_map_frames, ignore_index=True, sort=False) if _constraint_map_frames else pd.DataFrame()
-                    if not _constraint_frame.empty:
-                        _constraint_lat_col = next((
-                            _c for _c in _constraint_frame.columns
-                            if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"latitude", "lat", "facilitylatitude", "poilatitude"}
-                        ), None)
-                        _constraint_lon_col = next((
-                            _c for _c in _constraint_frame.columns
-                            if re.sub(r"[^a-z0-9]", "", str(_c).lower()) in {"longitude", "lon", "lng", "facilitylongitude", "poilongitude"}
-                        ), None)
-                        _constraint_match_col = next((
-                            _c for _c in _constraint_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("poiname", "pointofinterconnection", "busnumber", "busid", "substation", "stationname"))
-                        ), None)
-                        _poi_join_columns = [
-                            _c for _c in (locals().get("_duke_name_col"), locals().get("_duke_bus_col"))
-                            if _c and _c in _deliverable_poi_df.columns
-                        ]
-                        _coordinate_lookup = {}
-                        if _poi_join_columns and not _deliverable_poi_df.empty and {"_sunstripe_map_lat", "_sunstripe_map_lon"}.issubset(_deliverable_poi_df.columns):
-                            for _, _poi_row in _deliverable_poi_df.iterrows():
-                                _lat = pd.to_numeric(pd.Series([_poi_row.get("_sunstripe_map_lat")]), errors="coerce").iloc[0]
-                                _lon = pd.to_numeric(pd.Series([_poi_row.get("_sunstripe_map_lon")]), errors="coerce").iloc[0]
-                                if pd.notna(_lat) and pd.notna(_lon):
-                                    for _poi_join_column in _poi_join_columns:
-                                        _key = str(_poi_row.get(_poi_join_column, "")).strip().casefold()
-                                        if _key:
-                                            _coordinate_lookup.setdefault(_key, (float(_lat), float(_lon)))
-                        for _constraint_idx, _constraint_row in _constraint_frame.head(3000).iterrows():
-                            _lat = pd.to_numeric(pd.Series([_constraint_row.get(_constraint_lat_col)]), errors="coerce").iloc[0] if _constraint_lat_col else np.nan
-                            _lon = pd.to_numeric(pd.Series([_constraint_row.get(_constraint_lon_col)]), errors="coerce").iloc[0] if _constraint_lon_col else np.nan
-                            if (pd.isna(_lat) or pd.isna(_lon)) and _constraint_match_col and _coordinate_lookup:
-                                _joined = _coordinate_lookup.get(str(_constraint_row.get(_constraint_match_col, "")).strip().casefold())
-                                if _joined:
-                                    _lat, _lon = _joined
-                            if pd.isna(_lat) or pd.isna(_lon) or not (-90 <= float(_lat) <= 90 and -180 <= float(_lon) <= 180):
-                                continue
-                            _facility_col = next((
-                                _c for _c in _constraint_frame.columns
-                                if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("monitoredfacility", "facilityname", "facility", "line", "transformer", "feeder"))
-                            ), None)
-                            _facility_name = str(_constraint_row.get(_facility_col, f"Constraint {_constraint_idx + 1}")) if _facility_col else f"Constraint {_constraint_idx + 1}"
-                            _constraint_popup = []
-                            for _field in _constraint_frame.columns:
-                                _value = _constraint_row.get(_field)
-                                if _deliverable_has_value(_value):
-                                    _constraint_popup.append(f"<br><b>{_deliverable_html_escape(str(_field))}:</b> {_deliverable_html_escape(str(_value))}")
-                                if len(_constraint_popup) >= 7:
-                                    break
-                            folium.Marker(
-                                location=[float(_lat), float(_lon)],
-                                tooltip=_deliverable_html_escape(_facility_name),
-                                popup=folium.Popup("<b>" + _deliverable_html_escape(_facility_name) + "</b>" + "".join(_constraint_popup), max_width=400),
-                                icon=folium.Icon(color="red", icon="flash"),
-                            ).add_to(_constraint_layer)
-                            _mapped_constraint_count += 1
-
-                    _geometry_source_frames = [
-                        _frame for _frame in [_deliverable_constraints_df, _deliverable_poi_df] + _deliverable_report_constraint_frames
-                        if isinstance(_frame, pd.DataFrame) and not _frame.empty
-                    ]
-                    # Revisit source geometry frames including page-referenced report tables.
-                    # Point-only JSON geometries are intentionally not drawn as transmission lines.
-                    _mapped_line_count = 0
-                    for _geometry_frame in _geometry_source_frames:
-                        _geometry_col = next((
-                            _c for _c in _geometry_frame.columns
-                            if any(_term in re.sub(r"[^a-z0-9]", "", str(_c).lower()) for _term in ("geometry", "geom", "wkt", "geojson", "shape"))
-                        ), None)
-                        if not _geometry_col:
-                            continue
-                        for _, _geom_row in _geometry_frame.head(2000).iterrows():
-                            _geom_value = _geom_row.get(_geometry_col)
-                            _segments = []
-                            try:
-                                _parsed_geom = json.loads(_geom_value) if isinstance(_geom_value, str) else _geom_value
-                                if isinstance(_parsed_geom, dict):
-                                    for _segment in iter_line_segments(_parsed_geom):
-                                        _clean_segment = clean_coordinate_segment(_segment)
-                                        if _clean_segment:
-                                            _segments.append(_clean_segment)
-                            except Exception:
-                                pass
-                            if not _segments and isinstance(_geom_value, str):
-                                try:
-                                    _segments = parse_wkt_linestring(_geom_value)
-                                except Exception:
-                                    _segments = []
-                            for _segment in _segments:
-                                _latlon = [[float(_point[1]), float(_point[0])] for _point in _segment]
-                                if len(_latlon) >= 2:
-                                    folium.PolyLine(_latlon, color="#596B82", weight=3, opacity=0.82, tooltip="Source transmission facility geometry").add_to(_transmission_layer)
-                                    _mapped_line_count += 1
-
-                    for _layer in (_project_layer, _queue_project_layer, _poi_layer, _constraint_layer, _transmission_layer):
-                        _layer.add_to(_client_map)
-                    folium.LayerControl(collapsed=False).add_to(_client_map)
-
-                    _map_has_features = bool(_project_coords or _mapped_queue_count or _mapped_poi_count or _mapped_constraint_count or _mapped_line_count)
-                    if not _map_has_features:
-                        st.warning(
-                            "No verified candidate-project, queue-project, POI, monitored-facility or transmission geometry coordinates "
-                            "were available in the loaded sources. The map is shown for regional context only; "
-                            "no locations or transmission routes have been invented."
-                        )
-                    else:
-                        st.info(
-                            f"Mapped project site: {1 if _project_coords else 0}; "
-                            f"queue projects: {_mapped_queue_count:,}; "
-                            f"POI / substation records: {_mapped_poi_count:,}; "
-                            f"monitored constraints: {_mapped_constraint_count:,}; "
-                            f"transmission geometry segments: {_mapped_line_count:,}. "
-                            "Facility rows without coordinates remain available in the Excel workbook."
-                        )
-
-                    st_folium(
-                        _client_map,
-                        width=None,
-                        height=560,
-                        key=f"duke_client_deliverables_map_{_duke_code}",
-                        returned_objects=[],
-                    )
-                    _map_html = _client_map.get_root().render().encode("utf-8")
-                    st.download_button(
-                        "Download interactive POI and constraint map (HTML)",
-                        data=_map_html,
-                        file_name=f"Sunstripe_SELECT_{_duke_code}_POI_Constraint_Map.html",
-                        mime="text/html",
-                        use_container_width=True,
-                        key=f"duke_download_client_map_{_duke_code}",
-                    )
-
-            st.caption(
-                "Engineering limitation: this module extracts selectable "
-                "PDF text and tables. It does not perform OCR on scanned "
-                "pages or independently run power-flow, short-circuit or "
-                "stability simulations. AI-generated findings must be "
-                "checked against the original utility report and "
-                "engineering model results."
-            )
-
-# ============================================================
-# SIGNAL N — NEIGHBORHOOD & COMMUNITY SENTIMENTS
-# ============================================================
-if selected_signal == "N":
-    from signal_community import render_signal_n
-    from signal_site_ui import get_active_site as _n_active_site
-    try:
-        render_signal_n(_n_active_site(), get_due_diligence())
-    except Exception as _n_exc:
-        st.error(f"Community sentiment analysis could not run: {_n_exc}")
-
-    st.markdown("### Your own permit, hearing and community records")
-    st.caption("Upload public records or a maintained diligence tracker. Keep the original source and date fields in the file so findings can be traced.")
-    community_upload = st.file_uploader(
-        "Upload permit / zoning / hearing / community records (CSV or Excel)",
-        type=["csv", "xlsx", "xls"],
-        key="signal_community_records_upload",
-    )
-    if community_upload is not None:
-        try:
-            community_data = _read_signal_table(community_upload)
-            if community_data.empty:
-                st.warning("The uploaded community / permit file is empty.")
-            else:
-                _community_status_col = next((c for c in community_data.columns if any(k in column_key(c) for k in ["permitstatus", "hearingstatus", "reviewstatus", "status", "decision"])), None)
-                _community_date_col = next((c for c in community_data.columns if any(k in column_key(c) for k in ["date", "datetime", "hearingdate", "filingdate", "updated"])), None)
-                _c1, _c2, _c3 = st.columns(3)
-                _c1.metric("Uploaded records", f"{len(community_data):,}")
-                _c2.metric("Status values", f"{community_data[_community_status_col].nunique(dropna=True):,}" if _community_status_col else "Not identified")
-                _c3.metric("Rows with dates", f"{pd.to_datetime(community_data[_community_date_col], errors='coerce').notna().sum():,}" if _community_date_col else "Date column not identified")
-                _community_search = st.text_input("Search records", placeholder="Jurisdiction, project, permit, issue or source", key="signal_community_search")
-                _community_filtered = community_data.copy()
-                if _community_search.strip():
-                    _community_match = _community_filtered.astype(str).apply(lambda col: col.str.contains(_community_search.strip(), case=False, na=False, regex=False)).any(axis=1)
-                    _community_filtered = _community_filtered[_community_match]
-                st.dataframe(_community_filtered, use_container_width=True, hide_index=True, height=400)
-                st.download_button("Download filtered community records", data=_community_filtered.to_csv(index=False).encode("utf-8"), file_name="sunstripe_community_records.csv", mime="text/csv", key="signal_community_download")
-        except Exception as exc:
-            st.error(f"Could not read the community / permit file: {exc}")
-    else:
-        st.info("No community or permit dataset is loaded. Upload source-backed records to enable record-level review; this panel will not invent sentiment or permitting outcomes.")
-
-    with st.expander("What to include in a development review"):
-        st.markdown(
-            "Zoning and land-use compatibility; county and state permits; public hearing dates and outcomes; "
-            "documented public comments; local ordinances and moratoria; environmental review; permit appeals; "
-            "and links to original agency or meeting records. Record the jurisdiction, publication date and source URL for each item."
-        )
-
-
-# ============================================================
-# LAND & REAL ESTATE — SITE AND PARCEL INTELLIGENCE (FINAL SIGNAL TAB)
-# Native interactive map + coordinate-based assessor/parcel lookup.
-# Parcel lookups go through parceled_client.lookup_parcel, which requests
-# every field getParcel exposes (not only parcelId and state).
-# ============================================================
-
-
-def _land_data_api_key():
-    """Read the current Parceled key, preferring Streamlit deployment secrets.
-
-    PARCELED_API_KEY is preferred; PARCEL_DATA_API_KEY remains supported.
-    Secrets take priority over environment variables so a stale environment key
-    cannot override the key configured for the deployed app.
-    """
-    try:
-        for name in ("PARCELED_API_KEY", "PARCEL_DATA_API_KEY"):
-            key = str(st.secrets.get(name, "")).strip().strip("\"'")
-            if key:
-                return key
-    except Exception:
-        pass
-    for name in ("PARCELED_API_KEY", "PARCEL_DATA_API_KEY"):
-        key = os.getenv(name, "").strip().strip("\"'")
-        if key:
-            return key
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+def _child_text(el, *names):
+    for child in el:
+        if _local(child.tag) in names:
+            if child.text and child.text.strip():
+                return child.text
+            href = child.attrib.get("href")
+            if href:
+                return href
     return ""
 
 
-def _land_geocode_address(query):
-    """Resolve a US address or a 'latitude, longitude' pair."""
-    query = str(query or "").strip()
-    if not query:
-        raise ValueError("Enter a US address or latitude, longitude.")
-
-    coordinate_match = re.fullmatch(
-        r"\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*",
-        query,
-    )
-    if coordinate_match:
-        lat = float(coordinate_match.group(1))
-        lon = float(coordinate_match.group(2))
-        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-            raise ValueError("The coordinates are outside the valid latitude/longitude range.")
-        return lat, lon, f"Coordinates: {lat:.6f}, {lon:.6f}"
-
-    response = requests.get(
-        "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress",
-        params={
-            "address": query,
-            "benchmark": "Public_AR_Current",
-            "format": "json",
-        },
-        headers={"User-Agent": "SunstripeSelect/1.0"},
-        timeout=15,
-    )
-    response.raise_for_status()
-    body = response.json()
-    matches = body.get("result", {}).get("addressMatches", [])
-    if not matches:
-        raise ValueError("No matching US address was found. Try a more complete address or enter coordinates.")
-    match = matches[0]
-    coordinates = match.get("coordinates", {})
-    lon = float(coordinates["x"])
-    lat = float(coordinates["y"])
-    return lat, lon, match.get("matchedAddress", query)
+def parse_feed(content: bytes):
+    """Parse RSS 2.0, RSS 1.0/RDF or Atom. Returns list of dicts."""
+    root = ET.fromstring(content)
+    entries = [el for el in root.iter() if _local(el.tag) in ("item", "entry")]
+    out = []
+    for e in entries:
+        title = _clean(_child_text(e, "title"), 300)
+        link = ""
+        for child in e:
+            if _local(child.tag) == "link":
+                rel = child.attrib.get("rel", "alternate")
+                link = child.attrib.get("href") or (child.text or "")
+                if rel == "alternate" and link:
+                    break
+        link = link.strip()
+        summary = _child_text(e, "description", "summary", "content", "encoded")
+        published = _parse_date(_child_text(e, "pubdate", "published", "updated", "date", "issued"))
+        publisher = ""
+        for child in e:
+            if _local(child.tag) == "source" and child.text:
+                publisher = child.text.strip()
+        if title and link:
+            out.append({"title": title, "link": link, "summary": _clean(summary),
+                        "published": published, "publisher": publisher})
+    return out
 
 
-def _land_find_parcel_record(value):
-    """Walk a variable API response and find its parcel record, if present."""
-    if isinstance(value, list):
-        for item in value:
-            found = _land_find_parcel_record(item)
-            if found is not None:
-                return found
-        return None
-    if not isinstance(value, dict):
-        return None
-
-    for key, child in value.items():
-        normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
-        if normalized in {"parcel", "parcelrecord", "property", "propertyrecord"}:
-            if isinstance(child, dict) and child:
-                return child
-            if isinstance(child, list) and child:
-                first = next((item for item in child if isinstance(item, dict)), None)
-                if first is not None:
-                    return first
-
-    record_keys = {
-        re.sub(r"[^a-z0-9]", "", str(key).lower())
-        for key in value
-    }
-    if record_keys & {
-        "parcelid", "apn", "assessorparcelnumber", "owner", "ownername",
-        "situsaddress", "address", "landsize", "acreage", "acres",
-    }:
-        return value
-
-    for child in value.values():
-        found = _land_find_parcel_record(child)
-        if found is not None:
-            return found
-    return None
+def _get(url: str) -> bytes:
+    r = requests.get(url, headers={"User-Agent": UA, "Accept": "application/rss+xml, application/xml, text/xml, */*"},
+                     timeout=TIMEOUT)
+    r.raise_for_status()
+    return r.content
 
 
-def _land_flatten_fields(value, parent=""):
-    """Flatten nested parcel properties for a clean field/value table."""
-    flat = {}
-    if isinstance(value, dict):
-        for key, child in value.items():
-            label = f"{parent} · {key}" if parent else str(key)
-            if isinstance(child, dict):
-                flat.update(_land_flatten_fields(child, label))
-            elif isinstance(child, list):
-                if child and all(not isinstance(x, (dict, list)) for x in child):
-                    flat[label] = ", ".join(str(x) for x in child)
-                elif child:
-                    flat[label] = f"{len(child)} record(s)"
-            elif child is not None and str(child).strip() not in {"", "None", "null"}:
-                flat[label] = child
-    elif isinstance(value, list):
-        for index, child in enumerate(value, start=1):
-            flat.update(_land_flatten_fields(child, f"{parent or 'Record'} {index}"))
-    return flat
+def fetch_source(src: dict):
+    """Returns (items, status dict)."""
+    t0 = time.time()
+    errors, items, used = [], [], None
+    for url in src.get("feeds", []):
+        try:
+            items = parse_feed(_get(url))
+            if items:
+                used = "direct feed"
+                break
+        except Exception as ex:  # noqa: BLE001 - we report every failure in the health panel
+            errors.append(f"{type(ex).__name__}: {str(ex)[:120]}")
+    if not items and src.get("fallback"):
+        try:
+            items = parse_feed(_get(src["fallback"]))
+            used = "news index"
+        except Exception as ex:  # noqa: BLE001
+            errors.append(f"fallback {type(ex).__name__}: {str(ex)[:120]}")
+
+    now = datetime.now(timezone.utc)
+    rows = []
+    for it in items:
+        title = it["title"]
+        # Google News appends " - Publisher" to titles
+        if used == "news index" and " - " in title:
+            head, tail = title.rsplit(" - ", 1)
+            if len(tail) < 60:
+                title, it["publisher"] = head, it["publisher"] or tail
+        it["title"] = title
+        it["source"] = src["name"]
+        it["publisher"] = it["publisher"] or src["name"]
+        it["published"] = it["published"] or now
+        it["id"] = hashlib.sha1((title.lower().strip()[:120]).encode()).hexdigest()[:16]
+        rows.append(enrich(it, src))
+
+    status = {"source": src["name"], "kind": src.get("kind", "media"), "ok": bool(rows), "items": len(rows),
+              "via": used or "-", "seconds": round(time.time() - t0, 1),
+              "error": "; ".join(errors) if not rows else ""}
+    return rows, status
 
 
-def _land_get_field(record, aliases):
-    if not isinstance(record, dict):
-        return None
-    lookup = {
-        re.sub(r"[^a-z0-9]", "", str(key).lower()): value
-        for key, value in record.items()
-    }
-    for alias in aliases:
-        key = re.sub(r"[^a-z0-9]", "", alias.lower())
-        value = lookup.get(key)
-        if value is not None and str(value).strip() not in {"", "None", "null"}:
-            return value
-    return None
+def fetch_all(sources=None, workers: int = 12):
+    sources = sources or SOURCES
+    all_rows, statuses = [], []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(fetch_source, s): s for s in sources}
+        for f in as_completed(futures):
+            try:
+                rows, st = f.result()
+            except Exception as ex:  # noqa: BLE001
+                s = futures[f]
+                rows, st = [], {"source": s["name"], "kind": s.get("kind"), "ok": False, "items": 0,
+                                "via": "-", "seconds": 0, "error": str(ex)[:150]}
+            all_rows.extend(rows)
+            statuses.append(st)
+    return all_rows, statuses
+
+# ======================================================================
+# core/store.py
+# ======================================================================
+# DataFrame building, de-duplication and the on-disk archive used for history.
+import re
+from pathlib import Path
+
+import pandas as pd
+
+ARCHIVE = Path(__file__).resolve().parent / "data" / "archive.csv.gz"
+LIST_COLS = ["sectors", "countries", "regions"]
+KIND_RANK = {"media": 0, "regulation": 1, "tender": 2}
+RETENTION_DAYS = 365
+
+_DEADLINE_RE = re.compile(
+    r"(?:last date|deadline|due (?:date|by|on)?|bid submission|submissions? (?:due|by)|closes?(?: on)?|by)\s*(?:is|:|on)?\s*"
+    r"((?:\d{1,2}(?:st|nd|rd|th)?\s+[A-Z][a-z]+,?\s+\d{4})|(?:[A-Z][a-z]+\s+\d{1,2},?\s+\d{4}))",
+    re.I,
+)
 
 
-if selected_signal == "L":
-    from signal_land import render_signal_l
-    from signal_site_ui import get_active_site as _l_active_site
+def extract_deadline(text: str):
+    m = _DEADLINE_RE.search(text or "")
+    if not m:
+        return pd.NaT
+    return pd.to_datetime(m.group(1).replace("st ", " ").replace("nd ", " ").replace("rd ", " ").replace("th ", " "),
+                          errors="coerce", utc=True)
+
+
+def to_frame(rows, kinds: dict) -> pd.DataFrame:
+    if not rows:
+        return pd.DataFrame(columns=["id", "title", "link", "summary", "published", "publisher", "source", "type",
+                                     "capacity", "capacity_mw", "capacity_mwh", "kind", *LIST_COLS])
+    df = pd.DataFrame(rows)
+    df["kind"] = df["source"].map(kinds).fillna("media")
+    df["published"] = pd.to_datetime(df["published"], utc=True, errors="coerce")
+    return df
+
+
+def _serialise(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    for c in LIST_COLS:
+        out[c] = out[c].apply(lambda v: "|".join(v) if isinstance(v, (list, tuple)) else (v or ""))
+    return out
+
+
+def _deserialise(df: pd.DataFrame) -> pd.DataFrame:
+    for c in LIST_COLS:
+        df[c] = df[c].fillna("").astype(str).apply(lambda s: [x for x in s.split("|") if x])
+    df["published"] = pd.to_datetime(df["published"], utc=True, errors="coerce", format="mixed")
+    return df
+
+
+def load_archive() -> pd.DataFrame:
+    if not ARCHIVE.exists():
+        return pd.DataFrame()
     try:
-        render_signal_l(_l_active_site(), get_due_diligence(), lookup_parcel=lookup_parcel,
-                        api_key=_land_data_api_key())
-    except Exception as _l_exc:
-        st.error(f"Land analysis could not run: {_l_exc}")
-
-    if st.toggle("Look up any other point (manual parcel lookup)", value=False, key="signal_l_manual"):
-        st.markdown(
-            '<div class="section-title">L — Land & Real Estate · Site & Parcel Intelligence</div>',
-            unsafe_allow_html=True,
-        )
-        st.markdown(
-            "Search a US address or coordinates, or click the map. When parcel records "
-            "are connected, the selected parcel's available assessor and land information "
-            "will load automatically."
-        )
-
-        # ------------------------------------------------------------
-        # USER-IMPORTED PARCEL MAP (PyDeck + MapLibre basemap)
-        # This is a separate upload-driven map so existing lookup/map
-        # behavior remains unchanged. GeoJSON geometry stays client-rendered.
-        # ------------------------------------------------------------
-        st.markdown('<div class="section-title">Interactive Parcel Map</div>', unsafe_allow_html=True)
-        st.caption("Upload licensed parcel polygons as GeoJSON to inspect boundaries in your own map. CSV parcel points are not treated as parcel boundaries.")
-        parcel_geojson_upload = st.file_uploader(
-            "Upload parcel boundaries (GeoJSON)",
-            type=["geojson", "json"],
-            key="signal_l_parcel_geojson_upload",
-            help="Use a GeoJSON FeatureCollection with polygon or multipolygon geometries. Include parcel attributes such as parcel ID, acreage, and assessed value in feature properties.",
-        )
-        if parcel_geojson_upload is not None:
-            try:
-                parcel_geojson_data = json.load(parcel_geojson_upload)
-                if parcel_geojson_data.get("type") != "FeatureCollection" or not isinstance(parcel_geojson_data.get("features"), list):
-                    st.error("Please upload a GeoJSON FeatureCollection.")
-                elif not parcel_geojson_data["features"]:
-                    st.warning("The GeoJSON file contains no features.")
-                else:
-                    # Extract coordinate pairs to center the map without requiring GeoPandas.
-                    _parcel_lons, _parcel_lats = [], []
-                    def _collect_parcel_coords(value):
-                        if isinstance(value, (list, tuple)) and len(value) >= 2 and all(isinstance(v, (int, float)) for v in value[:2]):
-                            lon, lat = float(value[0]), float(value[1])
-                            if -180 <= lon <= 180 and -90 <= lat <= 90:
-                                _parcel_lons.append(lon); _parcel_lats.append(lat)
-                        elif isinstance(value, (list, tuple)):
-                            for _child in value:
-                                _collect_parcel_coords(_child)
-                    for _feature in parcel_geojson_data["features"]:
-                        _geometry = _feature.get("geometry") or {}
-                        _collect_parcel_coords(_geometry.get("coordinates", []))
-                    if not _parcel_lons:
-                        st.error("No valid longitude/latitude coordinates were found in the GeoJSON.")
-                    else:
-                        _props = [f.get("properties") or {} for f in parcel_geojson_data["features"]]
-                        _prop_names = sorted({str(k) for prop in _props for k in prop.keys()})
-                        _id_aliases = {"parcelid", "parcel_id", "apn", "parcelnumber", "parcel_number"}
-                        _area_aliases = {"acreage", "acres", "parcel_acres", "area_acres"}
-                        _value_aliases = {"assessedvalue", "assessed_value", "landvalue", "land_value", "marketvalue"}
-                        def _find_alias(names, aliases):
-                            return next((n for n in names if re.sub(r"[^a-z0-9]", "", n.lower()) in {re.sub(r"[^a-z0-9]", "", a) for a in aliases}), None)
-                        _id_field = _find_alias(_prop_names, _id_aliases)
-                        _area_field = _find_alias(_prop_names, _area_aliases)
-                        _value_field = _find_alias(_prop_names, _value_aliases)
-                        _filter_cols = st.columns(3)
-                        _min_acres = _filter_cols[0].number_input("Minimum acres", min_value=0.0, value=0.0, step=10.0, key="signal_l_min_acres")
-                        _max_acres = _filter_cols[1].number_input("Maximum acres (0 = no limit)", min_value=0.0, value=0.0, step=10.0, key="signal_l_max_acres")
-                        _max_price_acre = _filter_cols[2].number_input("Max land value per acre ($, 0 = no limit)", min_value=0.0, value=0.0, step=1000.0, key="signal_l_max_price_acre")
-                        _filtered_features = []
-                        for _feature in parcel_geojson_data["features"]:
-                            _p = _feature.get("properties") or {}
-                            try:
-                                _acres = float(_p.get(_area_field)) if _area_field and _p.get(_area_field) not in (None, "") else None
-                            except (TypeError, ValueError): _acres = None
-                            try:
-                                _value = float(_p.get(_value_field)) if _value_field and _p.get(_value_field) not in (None, "") else None
-                            except (TypeError, ValueError): _value = None
-                            _price_acre = (_value / _acres) if _value is not None and _acres and _acres > 0 else None
-                            if _area_field and _acres is not None and _acres < _min_acres: continue
-                            if _area_field and _max_acres > 0 and _acres is not None and _acres > _max_acres: continue
-                            if _max_price_acre > 0 and _price_acre is not None and _price_acre > _max_price_acre: continue
-                            _filtered_features.append(_feature)
-                        _filtered_geojson = {"type": "FeatureCollection", "features": _filtered_features}
-                        _view = pdk.ViewState(longitude=sum(_parcel_lons)/len(_parcel_lons), latitude=sum(_parcel_lats)/len(_parcel_lats), zoom=10, min_zoom=2, max_zoom=19, pitch=0)
-                        _layers = [pdk.Layer("GeoJsonLayer", data=_filtered_geojson, id="sunstripe-parcel-polygons", stroked=True, filled=True, extruded=False, pickable=True, auto_highlight=True, get_fill_color=[232, 57, 45, 55], get_line_color=[5, 7, 20, 210], line_width_min_pixels=1, get_line_width=1)]
-                        _tooltip = {"html": "<b>Parcel:</b> {" + (_id_field or "") + "}<br/><b>Acres:</b> {" + (_area_field or "") + "}<br/><b>Assessed value:</b> {" + (_value_field or "") + "}", "style": {"backgroundColor": "#050714", "color": "white"}} if (_id_field or _area_field or _value_field) else {"text": "Parcel feature"}
-                        st.pydeck_chart(pdk.Deck(layers=_layers, initial_view_state=_view, map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json", tooltip=_tooltip), use_container_width=True)
-                        st.caption(f"Showing {len(_filtered_features):,} of {len(parcel_geojson_data['features']):,} uploaded parcel features. Filters apply only when matching acreage/value fields exist in the file.")
-                        if _filtered_features:
-                            _summary_rows = []
-                            for _feature in _filtered_features:
-                                _p = _feature.get("properties") or {}
-                                _row = dict(_p)
-                                if _area_field and _value_field:
-                                    try:
-                                        _a, _v = float(_p.get(_area_field)), float(_p.get(_value_field))
-                                        _row["Calculated value per acre ($/acre)"] = round(_v/_a, 2) if _a > 0 else None
-                                    except (TypeError, ValueError): pass
-                                _summary_rows.append(_row)
-                            if _summary_rows:
-                                st.dataframe(pd.DataFrame(_summary_rows), use_container_width=True, hide_index=True)
-                                st.download_button("Download filtered parcel attributes (CSV)", data=pd.DataFrame(_summary_rows).to_csv(index=False).encode("utf-8"), file_name="sunstripe_select_filtered_parcels.csv", mime="text/csv", key="signal_l_download_filtered_parcels")
-            except Exception as _parcel_upload_error:
-                st.error(f"Could not read the parcel GeoJSON: {_parcel_upload_error}")
+        return _deserialise(pd.read_csv(ARCHIVE))
+    except Exception:  # noqa: BLE001 - corrupted archive should never take the app down
+        return pd.DataFrame()
 
 
-        # Use a deployment secret/environment variable for production; the session
-        # input is available for quick testing without putting credentials in source code.
-        configured_api_key = _land_data_api_key()
-        with st.expander(
-            "Parcel data connection",
-            expanded=not bool(configured_api_key or st.session_state.get("land_parcel_api_key", "")),
-        ):
-            st.caption(
-                "A parcel-data access key is required for real parcel identifiers and "
-                "assessor records. The key is used server-side for this session. For a "
-                "deployment-wide setup, set PARCELED_API_KEY in Streamlit secrets (PARCEL_DATA_API_KEY is also supported)."
-            )
-            session_api_key = st.text_input(
-                "Parcel data access key",
-                type="password",
-                key="land_parcel_api_key",
-                help="The key is not written into app.py. Configure Streamlit secrets for persistent deployment use.",
-            )
-            st.markdown(
-                '[Parceled API documentation](https://parceled.ai/.well-known/openapi.yaml)'
-            )
-        parcel_api_key = configured_api_key or st.session_state.get("land_parcel_api_key", "").strip()
+def merge(*frames: pd.DataFrame) -> pd.DataFrame:
+    frames = [f for f in frames if f is not None and not f.empty]
+    if not frames:
+        return to_frame([], {})
+    df = pd.concat(frames, ignore_index=True)
+    df["_rank"] = df["kind"].map(KIND_RANK).fillna(3)
+    df = (df.sort_values(["_rank", "published"], ascending=[True, False])
+            .drop_duplicates("id", keep="first")
+            .drop_duplicates("link", keep="first")
+            .drop(columns="_rank"))
+    cutoff = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=RETENTION_DAYS)
+    df = df[df["published"] >= cutoff]
+    df["deadline"] = pd.to_datetime((df["title"].fillna("") + ". " + df["summary"].fillna("")).map(extract_deadline), utc=True, errors="coerce")
+    return df.sort_values("published", ascending=False).reset_index(drop=True)
 
-        if not parcel_api_key:
-            st.info(
-                "The interactive map is ready to use. Add the parcel data access key above "
-                "to enable one-click property and assessor-record lookup. Without a data "
-                "connection, this app cannot reliably show actual parcel ownership, sales, or values."
-            )
 
-        with st.form("land_parcel_address_form", clear_on_submit=False):
-            address_col, search_col = st.columns([5, 1])
-            with address_col:
-                land_search_query = st.text_input(
-                    "Find a site",
-                    placeholder="Enter a US address or coordinates, e.g. 39.7392, -104.9903",
-                    key="land_parcel_search_query",
-                )
-            with search_col:
-                st.markdown("<div style='height:27px'></div>", unsafe_allow_html=True)
-                land_search_submitted = st.form_submit_button(
-                    "Find site", type="primary", use_container_width=True
-                )
+def save_archive(df: pd.DataFrame) -> None:
+    ARCHIVE.parent.mkdir(parents=True, exist_ok=True)
+    _serialise(df.drop(columns=["deadline"], errors="ignore")).to_csv(ARCHIVE, index=False, compression="gzip")
 
-        if "land_selected_lat" not in st.session_state:
-            st.session_state.land_selected_lat = None
-        if "land_selected_lon" not in st.session_state:
-            st.session_state.land_selected_lon = None
-        if "land_selected_label" not in st.session_state:
-            st.session_state.land_selected_label = ""
-        if "land_lookup_result" not in st.session_state:
-            st.session_state.land_lookup_result = None
-        if "land_lookup_key" not in st.session_state:
-            st.session_state.land_lookup_key = None
-        if "land_map_click_processed" not in st.session_state:
-            st.session_state.land_map_click_processed = None
+# ======================================================================
+# core/rfp.py
+# ======================================================================
+# RFP / tender intelligence: what each stakeholder does at each phase of a procurement.
+#
+# Six procurement archetypes, each with a process summary and, for every stakeholder, the meaning of the tender,
+# actions per lifecycle phase, deliverables, and the bid risks to watch. Built from published RFP documents and
+# industry practice (utility all-source RFPs with independent evaluators, SECI/NTPC tariff-based RfS, storage tenders
+# with RTE/availability guarantees, UK CfD allocation rounds, hyperscaler 24/7 clean PPAs, EPC tenders).
+# Orientation only: always read the specific RfS/RFP, its amendments and clarifications.
+import re
 
-        if land_search_submitted:
-            try:
-                found_lat, found_lon, found_label = _land_geocode_address(land_search_query)
-                st.session_state.land_selected_lat = found_lat
-                st.session_state.land_selected_lon = found_lon
-                st.session_state.land_selected_label = found_label
-                st.session_state.land_lookup_result = None
-                st.session_state.land_lookup_key = None
-            except Exception as exc:
-                st.error(str(exc))
+PHASES = ["Issued / pre-bid", "Bid preparation", "Submission & evaluation", "Award & contracting", "NTP & delivery"]
+PHASE_SHORT = ["Pre-bid", "Bid prep", "Evaluation", "Award", "Delivery"]
 
-        has_selected_location = (
-            st.session_state.land_selected_lat is not None
-            and st.session_state.land_selected_lon is not None
-        )
-        if has_selected_location:
-            map_center = [st.session_state.land_selected_lat, st.session_state.land_selected_lon]
-            map_zoom = 15
+
+def P(sev, means, phases, deliver, watch):
+    return {"severity": sev, "means": means, "phases": phases, "deliver": deliver, "watch": watch}
+
+
+RFP_TYPES = [
+    # =================================================================== India tariff-based RfS
+    {
+        "id": "india_rfs", "name": "India tariff-based RfS (SECI / NTPC / NHPC / SJVN / state DISCOMs)", "short": "India RfS",
+        "pattern": r"\bseci\b|\bntpc\b|\bnhpc\b|\bsjvn\b|\bngel\b|guvnl|msedcl|ruvnl|\brfs\b|request for selection|e-?reverse auction|"
+                   r"tariff[- ]based competitive|\bfdre\b|\brtc\b|round[- ]the[- ]clock|assured peak|\bists\b|\bdiscoms?\b",
+        "what": "RfS published on the e-tender portal; pre-bid meeting and clarifications/amendments; bids with EMD (bank "
+                "guarantee / POI / surety bond); techno-commercial opening; e-reverse auction among eligible bidders; Letter of "
+                "Award; PPA/PSA signing and performance bank guarantee. Land and ISTS connectivity (under GNA) are usually in the "
+                "developer's scope.",
+        "roles": {
+            "engineering": P("High", "Bidders need fast, defensible hybrid sizing and yield to price an e-RA they may have to undercut; "
+                             "winners then need full design to meet tight SCOD and connectivity milestones.",
+                             {"Issued / pre-bid": ["Read RfS/PPA technical schedules; list design-driving clauses (CUF, availability, peak windows, ESS share)",
+                                                   "Raise technical queries for the pre-bid meeting"],
+                              "Bid preparation": ["Hourly solar/wind/BESS sizing against CUF/peak/availability obligations (P50/P90)",
+                                                  "Connectivity screen: substation bay availability and GNA quantum",
+                                                  "Bid-stage capex/opex estimate and BESS augmentation plan"],
+                              "Submission & evaluation": ["Re-run sizing at e-RA price floors; sensitivity on shortfall penalties"],
+                              "Award & contracting": ["30% design and connectivity application data on LoA", "Owner's-engineer scope for EPC tender"],
+                              "NTP & delivery": ["60/90/IFC packages to SCOD; CEA compliance studies; commissioning support"]},
+                             ["Hybrid sizing report", "Energy yield (P50/P75/P90)", "Single-line & layout concept", "Capex/BoQ estimate"],
+                             ["ALMM/DCR applicability", "Shortfall-penalty exposure from under-sizing", "Connectivity timelines vs SCOD"]),
+            "developer": P("High", "A long-term PPA opportunity decided largely on lowest tariff in the e-reverse auction.",
+                           {"Issued / pre-bid": ["Bid/no-bid: land, connectivity, capital, partners", "Attend pre-bid meeting; submit queries"],
+                            "Bid preparation": ["Arrange EMD instrument", "Lock EPC/module/BESS indicative prices and validity", "Set walk-away tariff"],
+                            "Submission & evaluation": ["Submit techno-commercial bid on time", "Run e-RA strategy within walk-away tariff"],
+                            "Award & contracting": ["Accept LoA; sign PPA; furnish performance bank guarantee", "Apply for connectivity; secure land"],
+                            "NTP & delivery": ["Financial closure; award EPC; track SCOD and penalty milestones"]},
+                           ["EMD", "Techno-commercial bid", "e-RA bids", "PBG after award"],
+                           ["Tariff too low to finance", "Land/connectivity slippage", "Module/cell price moves after bid"]),
+            "epc": P("Medium", "Winning developers will tender EPC quickly; bidders want firm indicative prices now.",
+                     {"Bid preparation": ["Give bidders indicative EPC pricing with validity and indexation"],
+                      "Award & contracting": ["Bid on EPC tender from LoA holders; align schedule with SCOD"],
+                      "NTP & delivery": ["Plan land, pooling and transmission interfaces; procurement to ALMM rules"]},
+                     ["Indicative EPC price & schedule", "EPC proposal"], ["Price validity vs equipment volatility", "LDs tied to SCOD"]),
+            "utility": P("High", "Procurer/intermediary obligations: bid process, PSA back-to-back with DISCOMs, payment security.",
+                         {"Issued / pre-bid": ["Respond to pre-bid queries; issue amendments"], "Submission & evaluation": ["Evaluate; run e-RA"],
+                          "Award & contracting": ["Issue LoA; sign PPA/PSA; tariff adoption"], "NTP & delivery": ["Plan scheduling/forecasting of new RE"]},
+                         ["Amendments & clarifications", "LoA", "PPA/PSA"], ["Unsigned PSAs leaving awarded capacity stranded"]),
+            "investor": P("Medium", "Pipeline of contracted assets; underwriting depends on discovered tariff and penalty regime.",
+                          {"Bid preparation": ["Indicative debt terms to bidders"], "Award & contracting": ["Lender diligence on PPA, connectivity, sizing"],
+                           "NTP & delivery": ["Financial close; monitor construction milestones"]},
+                          ["Term sheet", "Due diligence scope"], ["Aggressive tariffs", "PSA signing risk", "Curtailment and DSM"]),
+            "oem": P("High", "Demand signal for modules (ALMM), inverters, BESS and turbines with delivery to SCOD.",
+                     {"Bid preparation": ["Quote bidders with validity and delivery slots"], "Award & contracting": ["Convert quotes to supply contracts"],
+                      "NTP & delivery": ["Deliver to schedule; provide models/test certificates"]},
+                     ["Price & delivery quote", "Datasheets & certifications"], ["ALMM listing", "Capacity allocation across many winners"]),
+            "largeload": P("Low", "Indirect: adds RE supply; RTC/FDRE products suit round-the-clock loads.",
+                           {"Award & contracting": ["Track winners as potential open-access/captive partners"]}, [], []),
+            "owner": P("Low", "Peer pricing benchmark; possible bids from existing sites or repowering.",
+                       {"Bid preparation": ["Assess bidding spare land/connectivity at operating sites"]}, [], []),
+        },
+        "stages": {"10% Concept": ["Bid-stage hybrid sizing, yield and capex"], "30% Preliminary": ["Post-LoA design basis & connectivity data"],
+                   "60% Detailed": ["Detailed design & CEA studies"], "90% Pre-final": ["Final settings & SCADA"], "IFC": ["Construction packages to SCOD"]},
+    },
+    # =================================================================== BESS tenders
+    {
+        "id": "bess_tender", "name": "Battery storage tender (capacity / BESPA / VGF / tolling)", "short": "Storage tender",
+        "pattern": r"(battery|bess|energy storage|storage)\b.{0,60}(tender|rfp|rfs|auction|bids?|procure)|(tender|rfp|rfs|auction|bids?)\b.{0,60}(battery|bess|energy storage|\bmwh\b)|\bbespa\b|viability gap|\bvgf\b|\bmacse\b|long[- ]duration",
+        "what": "Storage tenders pay for available capacity/energy and set performance guarantees: minimum round-trip efficiency "
+                "(often 80-86%), availability (often 95-99%), degradation and augmentation over the term; dispatch is frequently "
+                "controlled by the procurer or SLDC. Some require PSS/E and PSCAD models with the bid.",
+        "roles": {
+            "engineering": P("High", "BESS sizing is a guarantee problem: usable energy at end of term, RTE at the metering point and "
+                             "availability under someone else's dispatch.",
+                             {"Issued / pre-bid": ["Extract metering point, RTE definition (aux included?), availability formula, cycles/day"],
+                                 "Bid preparation": ["Size BoL capacity + augmentation schedule to meet end-of-term energy",
+                                                         "RTE budget: PCS, transformer, aux/HVAC losses at the POI",
+                                                         "Prepare PSS/E + PSCAD models if required; fire-safety concept (NFPA 855/UL 9540A)"],
+                                 "Award & contracting": ["30% design: layout, MV/HV, HVAC, EMS/SCADA interfaces"],
+                                 "NTP & delivery": ["60/90/IFC; capacity and RTE acceptance test procedures"]},
+                             ["Sizing & augmentation model", "RTE/aux loss budget", "Grid models", "Fire-safety concept"],
+                             ["RTE definition at POI incl. auxiliaries", "Degradation under procurer-controlled cycling", "Thermal design for hot climates"]),
+            "developer": P("High", "Revenue is capacity/availability-based; penalties for low RTE or availability erode cash flow.",
+                           {"Bid preparation": ["Model degradation, augmentation and penalties into the bid price", "Secure integrator warranty matching tender guarantees"],
+                            "Submission & evaluation": ["Bid tariff with back-to-back guarantees from integrator"],
+                            "Award & contracting": ["Negotiate availability carve-outs (scheduled outages, grid events)"],
+                            "NTP & delivery": ["Plan augmentation procurement windows"]},
+                           ["Bid price", "Guarantee structure", "Augmentation plan"], ["Guarantees not back-to-back with OEM", "Dispatch outside your control"]),
+            "epc": P("Medium", "Integration, HVAC, fire systems and testing drive cost and schedule.",
+                     {"Bid preparation": ["Price BoP and integration; define test regime"], "NTP & delivery": ["Commission to capacity/RTE tests; fire-system acceptance with AHJ"]},
+                     ["BoP price", "Test procedures"], ["Acceptance test definitions", "Long-lead transformers"]),
+            "utility": P("High", "Adds firm/flexible capacity; utility sets guarantee definitions and dispatch rules.",
+                         {"Issued / pre-bid": ["Define RTE/availability metrics and test methods clearly"], "Award & contracting": ["Agree dispatch and data interfaces"]},
+                         ["Technical specification", "BESPA"], ["Ambiguous metrics lead to disputes"]),
+            "investor": P("High", "Cash flows depend on guarantees surviving automated deductions over the term.",
+                          {"Bid preparation": ["Stress-test penalties and augmentation capex"], "Award & contracting": ["Diligence warranty wrap and degradation model"]},
+                          ["Base case & downside model"], ["Augmentation cost forecasts", "Warranty limits"]),
+            "oem": P("High", "Integrators must guarantee capacity, RTE and degradation for the contract term.",
+                     {"Bid preparation": ["Provide degradation curves, RTE vs C-rate, augmentation pricing"], "NTP & delivery": ["Deliver UL 9540A data; long-term service agreement"]},
+                     ["Warranty & LTSA terms", "Product data"], ["Guaranteeing RTE at the POI rather than at the DC block"]),
+            "largeload": P("Medium", "Storage tenders shape firm capacity near load centres; useful for flexible data-center load strategies.",
+                           {"Award & contracting": ["Explore co-located storage and demand-flex partnerships"]}, [], []),
+            "owner": P("Medium", "Storage additions at existing sites can be bid using spare POI capacity.",
+                       {"Bid preparation": ["Screen fleet for storage additions; check surplus interconnection rules"]}, [], []),
+        },
+        "stages": {"10% Concept": ["BESS sizing, augmentation & RTE budget"], "30% Preliminary": ["Layout, HVAC & fire concept; EMS interfaces"],
+                   "60% Detailed": ["Protection, controls, grid models"], "90% Pre-final": ["Acceptance test plan"], "IFC": ["Construction & fire-system drawings"]},
+    },
+    # =================================================================== US utility RFPs
+    {
+        "id": "us_utility_rfp", "name": "Utility / government RFP (all-source, IRP-driven, capacity schemes)", "short": "Utility / govt RFP",
+        "pattern": r"all[- ]source|request for proposals?|\brfp\b|\birp\b|solicitation|build[- ]transfer|\bbta\b|tolling agreement|"
+                   r"(utility|electric|power|energy).{0,40}(seeks|issues|launches|opens).{0,40}(proposals|rfp|bids)",
+        "what": "Utilities (and government schemes) procure resources identified in their resource plans. RFPs set threshold criteria (size, COD, site control, "
+                "interconnection status), credit and security requirements, and price and non-price evaluation; an independent "
+                "evaluator often oversees the process. Bids are screened, shortlisted, sometimes asked for a best-and-final offer, "
+                "then contracts are negotiated and approved by the state commission.",
+        "roles": {
+            "engineering": P("High", "Shortlisting turns on deliverability: interconnection status, energy profiles and credible schedules.",
+                             {"Issued / pre-bid": ["Map RFP threshold criteria to client sites (site control, queue position, COD)"],
+                              "Bid preparation": ["Energy yield with 12x24 profiles; BESS dispatch and capacity accreditation",
+                                                  "Interconnection status memo: study results, network upgrades, in-service dates",
+                                                  "Bid-grade design, schedule and cost estimate; due-diligence package"],
+                              "Submission & evaluation": ["Answer evaluator clarifications; update profiles for BAFO"],
+                              "Award & contracting": ["Technical exhibits for PPA/BTA; 30% design"],
+                              "NTP & delivery": ["60/90/IFC; witness testing for COD/capacity tests"]},
+                             ["12x24 energy profile", "Interconnection memo", "Schedule & cost estimate", "Technical exhibits"],
+                             ["Queue position / study maturity vs COD", "Network upgrade cost and timing", "Material modification risk"]),
+            "developer": P("High", "Contracted offtake with a creditworthy utility; competition decided on price plus viability.",
+                           {"Issued / pre-bid": ["Register; attend bidders' conference; screen against threshold criteria"],
+                            "Bid preparation": ["Price PPA/tolling/BTA options; post bid fees and plan development security",
+                                                "Line up EPC and major-equipment quotes and procurement dates"],
+                            "Submission & evaluation": ["Respond to clarifications; sharpen BAFO if shortlisted"],
+                            "Award & contracting": ["Negotiate PPA; post security; support commission approval"],
+                            "NTP & delivery": ["Hit financing, NTP and COD milestones"]},
+                           ["Proposal & offer forms", "Development/operational security", "Due-diligence responses"],
+                           ["Bidding below deliverable cost", "Interconnection cost surprises", "Security forfeited on delay"]),
+            "epc": P("Medium", "Bidders and utilities (for BTAs) need firm EPC pricing and schedule.",
+                     {"Bid preparation": ["Provide budgetary/firm pricing and schedule to bidders"], "Award & contracting": ["Negotiate EPC/BTA terms"],
+                      "NTP & delivery": ["Execute to guaranteed COD; capacity testing"]},
+                     ["EPC proposal", "Schedule"], ["Price validity", "BTA performance tests"]),
+            "utility": P("High", "Executes IRP needs under commission oversight.",
+                         {"Issued / pre-bid": ["Finalize evaluation methodology with the independent evaluator"],
+                          "Submission & evaluation": ["Threshold screen, price/non-price scoring, portfolio modelling, shortlist"],
+                          "Award & contracting": ["Negotiate; file for commission approval"], "NTP & delivery": ["Monitor milestones and security"]},
+                         ["RFP & pro forma contracts", "Evaluation report"], ["Fairness challenges", "Shortlisted projects that never build"]),
+            "investor": P("Medium", "Creates contracted assets for tax equity, debt and M&A.",
+                          {"Bid preparation": ["Support bidders with financing letters where requested"], "Award & contracting": ["Diligence executed PPAs"]},
+                          ["Financing support letters"], ["Tax-credit eligibility vs COD"]),
+            "oem": P("Medium", "Bid pricing depends on equipment quotes and delivery slots.",
+                     {"Bid preparation": ["Quote bidders with delivery dates"], "Award & contracting": ["Reserve capacity for shortlisted projects"]},
+                     ["Quotes", "Delivery slots"], ["Tariff/FEOC exposure"]),
+            "largeload": P("Medium", "Utility procurement is increasingly sized for large-load growth; terms may flow into large-load tariffs.",
+                           {"Issued / pre-bid": ["Engage in IRP/RFP stakeholder process to align supply with your load"]}, [], []),
+            "owner": P("Medium", "Repowering, storage additions or contract extensions can compete in all-source RFPs.",
+                       {"Bid preparation": ["Bid repower/storage additions at existing POIs"]}, [], []),
+        },
+        "stages": {"10% Concept": ["Bid-grade design, yield profile and cost"], "30% Preliminary": ["Post-shortlist design & exhibits"],
+                   "60% Detailed": ["Detailed design"], "90% Pre-final": ["Final design & test plans"], "IFC": ["Construction packages"]},
+    },
+    # =================================================================== wind auctions / CfD
+    {
+        "id": "wind_auction", "name": "Wind auctions & CfD allocation rounds (offshore/onshore)", "short": "Wind auction / CfD",
+        "pattern": r"contracts? for difference|\bcfd\b|allocation round|\bar[0-9]+\b|seabed|leasing round|offshore wind.{0,40}(auction|tender|round|lease)|"
+                   r"(auction|tender|round).{0,40}(offshore|onshore) wind|strike price",
+        "what": "Projects qualify (consents, grid, supply-chain plan for larger projects), then submit sealed bids against an "
+                "administrative strike price; winners sign contracts tied to delivery years. Seabed leasing rounds precede CfD for offshore.",
+        "roles": {
+            "engineering": P("High", "Strike price depends on layout, turbine choice, foundations and export design maturity.",
+                             {"Issued / pre-bid": ["Confirm qualification evidence: consents, grid offer, design maturity"],
+                              "Bid preparation": ["Layout/wake yield; foundation and export-cable concept; capex for bid model"],
+                              "Award & contracting": ["FEED and supply-chain engineering for FID"], "NTP & delivery": ["Detailed design, interface management"]},
+                             ["Yield & wake study", "Foundation/export concept", "FEED"], ["Turbine model changes after bid", "Grid connection date vs delivery year"]),
+            "developer": P("High", "Bid price sets project economics for the contract term; delivery-year risk is material.",
+                           {"Issued / pre-bid": ["Submit qualification and supply-chain plan if required"], "Bid preparation": ["Set sealed bid vs administrative strike price"],
+                            "Award & contracting": ["Sign contract; progress to FID"], "NTP & delivery": ["Meet milestone requirements"]},
+                           ["Qualification application", "Sealed bid", "Supply-chain plan"], ["Inflation and supply-chain cost shocks"]),
+            "epc": P("Medium", "Installation vessels, foundations and cables are bottlenecks.", {"Award & contracting": ["Reserve vessels/fabrication slots"]},
+                     ["Installation proposal"], ["Vessel availability"]),
+            "utility": P("Medium", "TSO connection offers and grid reinforcement must align with delivery years.",
+                         {"Award & contracting": ["Confirm connection dates"]}, [], ["Grid delays"]),
+            "investor": P("High", "Contracted revenue underpins large financings.", {"Award & contracting": ["Diligence strike price adequacy"]},
+                          [], ["Cost inflation vs fixed strike price"]),
+            "oem": P("High", "Turbine, cable and foundation orders follow awards.", {"Award & contracting": ["Secure orders; local content commitments"]},
+                     [], ["Capacity constraints"]),
+            "largeload": P("Low", "Long-term clean supply; CPPAs may complement CfD revenue.", {"Award & contracting": ["Explore corporate PPAs with winners"]}, [], []),
+            "owner": P("Low", "Repowering/extension opportunities.", {"Bid preparation": ["Assess repowering bids"]}, [], []),
+        },
+        "stages": {"10% Concept": ["Layout, yield and capex for bid"], "30% Preliminary": ["FEED"], "60% Detailed": ["Detailed design"],
+                   "90% Pre-final": [], "IFC": ["Installation packages"]},
+    },
+    # =================================================================== data center / corporate PPA RFPs
+    {
+        "id": "dc_ppa", "name": "Data center & corporate clean-power RFPs (PPAs, 24/7 CFE, co-location)", "short": "Data center / CPPA",
+        "pattern": r"(data cent(er|re)|hyperscal|\bai\b|corporate|meta|google|microsoft|amazon|aws).{0,60}(rfp|ppa|power purchase|procure|seeks|request)|"
+                   r"24/7|carbon[- ]free energy|\bcfe\b|clean transition tariff",
+        "what": "Hyperscalers and corporates buy power via PPAs and tariffs, increasingly requiring hourly (24/7) carbon-free matching, "
+                "auditable delivery data, firm/backup supply and speed to energization; co-location and on-site generation are options.",
+        "roles": {
+            "engineering": P("High", "Winning offers are designed around the load: hourly profiles, firming with BESS, and interconnection speed.",
+                             {"Bid preparation": ["Hourly generation vs load matching; BESS firming to target CFE %", "Interconnection/co-location options and timelines"],
+                              "Award & contracting": ["Design basis for co-located or grid-delivered supply"], "NTP & delivery": ["Metering & hourly verification architecture"]},
+                             ["Hourly matching model", "Firming design", "Metering/verification design"], ["Deliverability to the load zone", "Data granularity for 24/7 claims"]),
+            "developer": P("High", "Premium offtakers who value firmness, speed and verification over lowest price.",
+                           {"Bid preparation": ["Structure hybrid portfolio offers (solar+wind+BESS)"], "Award & contracting": ["Negotiate shape, basis and verification terms"]},
+                           ["Offer structure", "Hourly profile"], ["Shape and basis risk", "Co-location regulatory risk"]),
+            "epc": P("Medium", "Fast-track builds and on-site power plants.", {"NTP & delivery": ["Compressed schedules; long-lead HV equipment"]}, [], ["Schedule penalties"]),
+            "utility": P("High", "Large-load service and clean tariffs must be designed and approved.", {"Award & contracting": ["Clean/large-load tariff design"]}, [], ["Cost shifting to other customers"]),
+            "investor": P("High", "Investment-grade offtake but complex structures.", {"Award & contracting": ["Diligence shape and verification obligations"]}, [], []),
+            "oem": P("Medium", "BESS and HV equipment demand.", {"Bid preparation": ["Quote firming storage and transformers"]}, [], []),
+            "largeload": P("High", "This is your procurement: define product, verification and speed-to-power requirements.",
+                           {"Issued / pre-bid": ["Define hourly CFE target, firmness and backup needs"], "Submission & evaluation": ["Evaluate shape, additionality, verification"],
+                            "Award & contracting": ["Negotiate PPA/tariff; align with utility service"]},
+                           ["RFP & term sheet"], ["Over-reliance on annual RECs vs hourly matching"]),
+            "owner": P("Medium", "Existing assets near load hubs can be recontracted at premiums.", {"Bid preparation": ["Offer recontracting/co-location"]}, [], []),
+        },
+        "stages": {"10% Concept": ["Hourly matching & firming concept"], "30% Preliminary": ["Interconnection/co-location design basis"],
+                   "60% Detailed": ["Metering & controls"], "90% Pre-final": [], "IFC": ["Construction packages"]},
+    },
+    # =================================================================== EPC tenders
+    {
+        "id": "epc_tender", "name": "EPC / BoS / balance-of-plant tender", "short": "EPC tender",
+        "pattern": r"\bepc\b|balance of (plant|system)|\bbos\b|turnkey|engineering,? procurement and construction|construction contract",
+        "what": "Owners tender engineering, procurement and construction scopes with technical specifications, guarantees, "
+                "liquidated damages and schedule; bids are evaluated on price, technical compliance and track record.",
+        "roles": {
+            "engineering": P("High", "Owner's-engineer and engineer-of-record opportunity on both sides of the tender.",
+                             {"Issued / pre-bid": ["Offer owner's-engineer services: technical volume, specs, bid evaluation"],
+                              "Bid preparation": ["Support EPC bidders with bid design, quantities and value engineering"],
+                              "Award & contracting": ["Technical exhibits; design review plan"], "NTP & delivery": ["Engineer of record: 60/90/IFC; QA/QC"]},
+                             ["Technical specification", "Bid evaluation report", "IFC drawings"], ["Spec gaps that become change orders"]),
+            "developer": P("Medium", "Your EPC tender: price certainty and guarantees drive financing.", {"Submission & evaluation": ["Evaluate bids with owner's engineer"],
+                           "Award & contracting": ["Negotiate guarantees and LDs"]}, ["EPC contract"], ["Thinly capitalized contractors"]),
+            "epc": P("High", "Direct opportunity.", {"Bid preparation": ["Quantities, subcontract quotes, schedule, risk register"],
+                     "Award & contracting": ["Negotiate LDs, caps, change process"], "NTP & delivery": ["Mobilize; procure long-leads"]},
+                     ["Priced proposal", "Schedule", "Execution plan"], ["Fixed price vs equipment volatility"]),
+            "utility": P("Low", "Relevant for utility-owned builds.", {"Submission & evaluation": ["Evaluate if utility-owned"]}, [], []),
+            "investor": P("Medium", "Lender's engineer reviews EPC terms.", {"Award & contracting": ["Diligence EPC wrap and guarantees"]}, [], []),
+            "oem": P("Medium", "Equipment packages flow from EPC award.", {"Award & contracting": ["Quote EPC winners"]}, [], []),
+            "largeload": P("Low", "Relevant for on-site power plants.", {"Award & contracting": ["Use owner's engineer for on-site energy EPCs"]}, [], []),
+            "owner": P("Low", "Benchmark for repowering EPCs.", {"Bid preparation": ["Benchmark prices"]}, [], []),
+        },
+        "stages": {"10% Concept": [], "30% Preliminary": ["Owner's technical specification"], "60% Detailed": ["EOR detailed design"],
+                   "90% Pre-final": ["Final review"], "IFC": ["IFC issue & construction support"]},
+    },
+]
+for t in RFP_TYPES:
+    t["_rx"] = re.compile(t["pattern"], re.I)
+    for role, g in t["roles"].items():
+        g["phases"] = {ph: g["phases"].get(ph, []) for ph in PHASES}
+
+ORDER = ["india_rfs", "bess_tender", "dc_ppa", "wind_auction", "epc_tender", "us_utility_rfp"]
+
+
+def match_rfps(title: str, summary: str = "", max_n: int = 2):
+    """Procurement archetypes for a tender, most specific first (e.g. an SECI hybrid with BESS -> India RfS + storage tender)."""
+    text = f"{title or ''} {summary or ''}"
+    by_id = {t["id"]: t for t in RFP_TYPES}
+    hits = [by_id[i] for i in ORDER if by_id[i]["_rx"].search(title or "")]
+    if not hits:
+        hits = [by_id[i] for i in ORDER if by_id[i]["_rx"].search(text)]
+    if len(hits) > 1:                      # the generic utility archetype only when nothing more specific applies
+        hits = [h for h in hits if h["id"] != "us_utility_rfp"] or hits
+    if not hits and re.search(r"\b(rfp|tender|bids?|auction|procure)", text, re.I):
+        hits = [by_id["us_utility_rfp"]]
+    return hits[:max_n]
+
+
+def match_rfp(title: str, summary: str = ""):
+    m = match_rfps(title, summary, 1)
+    return m[0] if m else None
+
+
+def rfp_guidance(rfp, role):
+    """Flatten an archetype's role guidance into the (impact, actions) shape used by the rest of the app."""
+    g = rfp["roles"][role]
+    acts = [a for ph in PHASES for a in g["phases"][ph]]
+    return {"severity": g["severity"], "impact": g["means"], "actions": acts, "rfp": rfp, "role_rfp": g}
+
+# ======================================================================
+# core/intel.py
+# ======================================================================
+# Stakeholder intelligence: what a news item or regulation means for each kind of firm, and what to do about it.
+#
+# The knowledge base is a set of curated playbooks written from standard industry practice. Each playbook:
+#   * is triggered by keywords in a headline/summary,
+#   * states what the rule or market signal is,
+#   * gives, per stakeholder, the impact, a severity (High / Medium / Low) and concrete actions,
+#   * gives the design-stage impact (10% / 30% / 60% / 90% / IFC) for engineering firms.
+#
+# Statements of law are summaries for orientation, not legal advice: always confirm against the current order, docket,
+# standard or notification text. Last reviewed: December 2026.
+import re
+
+
+ROLES = {
+    "engineering": ("Engineering firm", "Owner's engineer and design (10/30/60/90/IFC), studies, interconnection support"),
+    "developer": ("Developer / IPP", "Origination, permitting, interconnection, offtake and financing"),
+    "epc": ("EPC contractor", "Procurement, construction, commissioning, schedule and cost risk"),
+    "utility": ("Utility / TSO", "Transmission planning, interconnection studies, procurement, reliability"),
+    "investor": ("Investor / Lender", "Tax equity, project finance, M&A, due diligence"),
+    "oem": ("OEM / Supplier", "Modules, inverters, PCS, batteries, turbines, transformers, switchgear"),
+    "largeload": ("Data center / Large load", "Hyperscale and industrial loads: power supply, interconnection, co-location"),
+    "owner": ("Asset owner / O&M", "Operating fleet compliance, performance, maintenance and repowering"),
+}
+STAGES = ["10% Concept", "30% Preliminary", "60% Detailed", "90% Pre-final", "IFC"]
+SEV_ORDER = {"High": 3, "Medium": 2, "Low": 1}
+
+
+def R(sev, impact, *actions):
+    return {"severity": sev, "impact": impact, "actions": list(actions)}
+
+
+PLAYBOOKS = [
+    # ======================================================================== US / NERC / FERC
+    {
+        "id": "nerc_ibr", "name": "NERC inverter-based resource (IBR) standards & registration",
+        "bodies": "NERC · FERC (Order 901)", "jurisdiction": "US", "sectors": ["Solar", "BESS", "Wind"],
+        "pattern": r"\bnerc\b|inverter[- ]based|\bibrs?\b|ride[- ]through|prc-0(2[4-9]|30)|order (no\.? ?)?901|mod-02[6-7]|category 2 (go|gop|generator)",
+        "what": "NERC is extending reliability standards to inverter-based resources. Owners/operators of non-BES IBRs "
+                ">=20 MVA connected at >=60 kV must register as Category 2 GO/GOP (effective 15 May 2026), and new IBR "
+                "standards (ride-through, disturbance monitoring, model validation, performance analysis) follow FERC Order 901.",
+        "roles": {
+            "engineering": R("High", "Every utility-scale solar, wind and BESS design now carries NERC compliance scope: ride-through "
+                             "capability, validated dynamic models, disturbance monitoring and protection settings that do not trip on "
+                             "grid events.",
+                             "Add an IBR compliance matrix (PRC-024/029/030, MOD-026/027, PRC-028 DME) to the Basis of Design",
+                             "Specify ride-through and frequency/voltage response in inverter/PCS and PPC specifications",
+                             "Budget EMT (PSCAD) and RMS (PSS/E, PSLF) model development and validation hours in proposals",
+                             "Coordinate inverter protection settings with the plant controller and collector-system relaying"),
+            "developer": R("High", "Projects >=20 MVA at >=60 kV inherit GO/GOP registration, compliance programs and penalty exposure; "
+                           "non-compliant equipment can delay COD or trigger mitigation.",
+                           "Confirm registration status and owner/operator of record for every project before COD",
+                           "Require OEM attestations of ride-through capability and model accuracy in supply contracts",
+                           "Fund a compliance program (procedures, evidence, training) or contract it to a qualified O&M/compliance provider"),
+            "epc": R("Medium", "Commissioning must now produce the evidence NERC compliance relies on: settings records, model validation "
+                     "tests, DME installation and as-left documentation.",
+                     "Add model-validation and ride-through verification tests to the commissioning plan",
+                     "Install and time-synchronize disturbance monitoring equipment per the design",
+                     "Hand over as-left settings files and test reports in a compliance-ready format"),
+            "utility": R("Medium", "Transmission planners and TOs receive more IBR data and must review models and performance against new criteria.",
+                         "Update interconnection requirements and model acceptance criteria for IBRs",
+                         "Plan for event analysis and data requests to newly registered Category 2 entities"),
+            "investor": R("Medium", "Compliance cost and penalty exposure become diligence items for IBR portfolios.",
+                          "Add NERC registration and IBR standard readiness to technical due diligence scopes",
+                          "Seek reps and covenants on compliance programs in acquisition and financing documents"),
+            "oem": R("High", "Inverter, PCS and turbine converter performance (ride-through, model fidelity) is now a compliance obligation for buyers.",
+                     "Publish validated EMT/RMS models and ride-through capability statements per product/firmware",
+                     "Track firmware versions; settings changes can invalidate validated models"),
+            "largeload": R("Low", "Indirect: stricter IBR performance improves grid stability around large-load sites; on-site IBRs over the threshold may need registration.",
+                           "Check whether on-site solar/BESS behind your interconnection meets Category 2 thresholds"),
+            "owner": R("High", "Operating fleets >=20 MVA at >=60 kV are now registered entities with ongoing compliance obligations and audit exposure.",
+                       "Build the evidence library: settings, models, event reports, training records",
+                       "Review firmware and settings changes through a change-management process tied to model validation",
+                       "Perform gap assessments against each standard's compliance date"),
+        },
+        "stages": {
+            "10% Concept": ["Confirm whether the plant crosses 20 MVA / 60 kV; flag NERC registration and IBR standards in the risk register"],
+            "30% Preliminary": ["IBR compliance matrix in the Basis of Design", "Ride-through and reactive capability in inverter/PCS specification",
+                                "Single-line shows DME and PPC architecture"],
+            "60% Detailed": ["Protection & settings coordination study", "EMT/RMS model development; preliminary plant response studies",
+                             "DME locations, time sync and data retention design"],
+            "90% Pre-final": ["Model validation test plan", "Final relay/inverter settings packages", "Compliance evidence checklist"],
+            "IFC": ["Commissioning test procedures for ride-through/model validation", "As-built models and settings issued with drawings"],
+        },
+    },
+    {
+        "id": "ieee2800", "name": "IEEE 2800 / IEEE 1547 & interconnection technical requirements",
+        "bodies": "IEEE · ISOs/RTOs · TOs", "jurisdiction": "US", "sectors": ["Solar", "BESS", "Wind"],
+        "pattern": r"ieee ?2800|ieee ?1547|grid[- ]forming|technical requirements|interconnection requirements|\bppc\b|power plant controller",
+        "what": "IEEE 2800-2022 sets performance requirements for transmission-connected IBRs (reactive power, ride-through, "
+                "frequency response, power quality); TOs and ISOs are adopting it, and grid-forming requirements are emerging for BESS.",
+        "roles": {
+            "engineering": R("High", "Reactive capability, voltage control and ride-through requirements drive inverter count, MV/HV "
+                             "equipment sizing and controller design.",
+                             "Check the TO's adoption status and any deviations from IEEE 2800 before sizing reactive support",
+                             "Size inverter MVA, capacitor banks/STATCOM and main power transformer against the required P-Q curve at the POI",
+                             "Specify grid-forming capability for BESS where the ISO/TO requires or rewards it"),
+            "developer": R("Medium", "Capex can rise (more inverter MVA or reactive devices) and equipment choices narrow to compliant products.",
+                           "Confirm the applicable technical requirements in each interconnection agreement",
+                           "Carry contingency for reactive compensation until system impact studies are final"),
+            "epc": R("Medium", "Plant controller tuning and conformity testing become schedule-critical items.",
+                     "Plan PPC tuning and conformity tests with the TO witness schedule"),
+            "utility": R("Medium", "Clear, standard requirements reduce study iterations and post-COD performance issues.",
+                         "Publish adopted requirements and deviations; align study assumptions"),
+            "investor": R("Low", "Mostly a capex and schedule consideration captured in the EPC price.",
+                          "Verify the EPC price includes compliant reactive and control equipment"),
+            "oem": R("High", "Products must demonstrate conformance; grid-forming is becoming a differentiator for BESS PCS.",
+                     "Provide conformity assessment evidence and grid-forming test data"),
+            "largeload": R("Low", "Indirect relevance unless on-site generation exports to the grid.",
+                           "Confirm whether on-site generation must meet IEEE 2800 at your POI"),
+            "owner": R("Medium", "Retrofits may be requested where plants underperform during grid events.",
+                       "Review event performance; plan firmware/controller updates with the OEM"),
+        },
+        "stages": {
+            "10% Concept": ["Identify applicable TO/ISO requirements and IEEE 2800 adoption"],
+            "30% Preliminary": ["P-Q capability at POI; reactive compensation concept", "Inverter/PCS loading ratio and MPT sizing"],
+            "60% Detailed": ["Load-flow and short-circuit studies; harmonic study", "PPC control philosophy and setpoints"],
+            "90% Pre-final": ["Conformity test plan; final controller parameters"],
+            "IFC": ["Commissioning and witness test procedures for reactive/voltage control"],
+        },
+    },
+    {
+        "id": "ferc_interconnection", "name": "Generator interconnection reform (FERC Order 2023 & ISO queues)",
+        "bodies": "FERC · ISOs/RTOs", "jurisdiction": "US", "sectors": ["Solar", "BESS", "Wind", "Data Center"],
+        "pattern": r"order (no\.? ?)?2023|interconnection (queue|reform|procedures|process|cluster)|cluster (study|studies|cycle)|queue (reform|backlog)|surplus interconnection|readiness deposit",
+        "what": "FERC Order 2023 replaced serial 'first-come' studies with cluster studies, readiness deposits, site-control "
+                "requirements and withdrawal penalties. ISO-specific queue reforms and fast-track processes continue to evolve.",
+        "roles": {
+            "engineering": R("High", "Interconnection applications need firmer designs earlier: site control, single-line, equipment data and "
+                             "dynamic models are due at cluster entry, and changes after entry can be treated as material modifications.",
+                             "Freeze POI, MW/MVA and key equipment data before cluster windows open",
+                             "Prepare model packages (PSS/E, PSCAD as required) and data sheets to ISO formats",
+                             "Screen design changes for material-modification risk before re-design"),
+            "developer": R("High", "Deposits, readiness milestones and withdrawal penalties raise the cost of speculative positions; queue strategy is a core capability.",
+                           "Rank queue positions; withdraw weak ones before penalty milestones",
+                           "Use surplus interconnection or co-location to add BESS at existing POIs",
+                           "Secure site control early to meet entry requirements"),
+            "epc": R("Medium", "Clearer study timelines improve start-date certainty; network upgrade scope can shift late.",
+                     "Track network upgrade scope and in-service dates as schedule risks"),
+            "utility": R("High", "TOs/ISOs must run cluster studies on fixed timelines with penalties for delay.",
+                         "Resource study teams to meet cluster deadlines; automate data intake"),
+            "investor": R("Medium", "Queue position quality and deposit exposure become valuation inputs.",
+                          "Diligence queue milestones, deposits at risk and network upgrade allocations"),
+            "oem": R("Low", "Equipment data and models must be available earlier in the project cycle.",
+                     "Provide standardized model packages and data sheets for interconnection applications"),
+            "largeload": R("Medium", "Generator queue congestion affects how fast new supply reaches your region; co-located supply needs its own queue strategy.",
+                           "Evaluate co-located generation and storage options with the utility early"),
+            "owner": R("Medium", "Existing interconnection rights become more valuable (surplus interconnection, repowering).",
+                       "Assess spare POI capacity for storage additions or repowering"),
+        },
+        "stages": {
+            "10% Concept": ["POI selection; preliminary MW/MVA; site-control boundary", "Queue entry requirements checklist"],
+            "30% Preliminary": ["Interconnection single-line and equipment data for application", "Preliminary dynamic models"],
+            "60% Detailed": ["Respond to system impact study results; network upgrade interface design"],
+            "90% Pre-final": ["Confirm no material modification vs. study assumptions"],
+            "IFC": ["Final as-designed data to TO; interconnection facilities drawings"],
+        },
+    },
+    {
+        "id": "ferc_transmission", "name": "Transmission planning & cost allocation (FERC Order 1920 and successors)",
+        "bodies": "FERC · RTOs", "jurisdiction": "US", "sectors": ["Solar", "Wind", "BESS", "Data Center"],
+        "pattern": r"order (no\.? ?)?1920|transmission planning|long[- ]term (regional )?transmission|cost allocation|\bhvdc\b|transmission (line|project|expansion)",
+        "what": "Long-term regional transmission planning (20-year horizons, scenario-based) and cost-allocation rules determine where "
+                "new capacity can connect and who pays for network upgrades.",
+        "roles": {
+            "engineering": R("Medium", "Planned lines change optimal POIs and upgrade assumptions in early siting studies.",
+                             "Overlay planned transmission on siting screens", "Update hosting-capacity assumptions in feasibility studies"),
+            "developer": R("Medium", "New regional lines open zones for future projects; cost-allocation outcomes change upgrade exposure.",
+                           "Position land in zones served by approved projects", "Comment in RTO stakeholder processes"),
+            "epc": R("Low", "Pipeline signal for HV substation and line work.", "Track awarded transmission projects for bidding"),
+            "utility": R("High", "Core obligation: compliance filings, scenario planning, stakeholder processes.",
+                         "Run scenario-based planning and document benefits per FERC requirements"),
+            "investor": R("Medium", "Transmission build-out underpins long-term merchant and PPA values in constrained zones.",
+                          "Factor approved lines into congestion and basis-risk assumptions"),
+            "oem": R("Medium", "Demand for transformers, HVDC converters and switchgear.", "Plan capacity for multi-year HV equipment demand"),
+            "largeload": R("High", "Transmission timelines set when large new loads can be served.",
+                           "Map campus sites against planned transmission in-service dates"),
+            "owner": R("Low", "Congestion relief may improve realized prices.", "Monitor basis changes as lines energize"),
+        },
+        "stages": {
+            "10% Concept": ["Siting screen includes planned transmission and upgrade cost exposure"],
+            "30% Preliminary": ["POI alternatives analysis"], "60% Detailed": [], "90% Pre-final": [], "IFC": [],
+        },
+    },
+    {
+        "id": "large_load", "name": "Large-load interconnection, co-location & data center tariffs",
+        "bodies": "FERC · PJM/ERCOT/other ISOs · State PUCs", "jurisdiction": "US", "sectors": ["Data Center", "BESS", "Solar"],
+        "pattern": r"large[- ]loads?|co-?locat|behind[- ]the[- ]meter|\bsb ?6\b|load interconnection|data cent(er|re)s?.{0,40}(tariff|interconnect|grid|power|demand|curtail)|hyperscal.{0,40}(power|grid)",
+        "what": "Regulators are setting rules for very large loads (data centers, AI campuses): interconnection studies, financial "
+                "commitments, curtailment/flexibility obligations, and terms for co-locating loads with generation.",
+        "roles": {
+            "engineering": R("High", "Large-load projects need utility-grade studies and designs: load ride-through, power quality, "
+                             "on-site generation/BESS integration and flexibility controls.",
+                             "Model load behaviour (ride-through, ramp, harmonics) for utility studies",
+                             "Design on-site BESS/generation for curtailment and backup obligations",
+                             "Plan substation and redundancy (N-1, 2N) architecture against tariff requirements"),
+            "developer": R("High", "Co-location and behind-the-meter supply deals create new offtake routes for generation and storage.",
+                           "Package generation + BESS offers for data center campuses", "Assess co-location rules in each ISO before structuring"),
+            "epc": R("Medium", "Fast-track substations and on-site power plants with compressed schedules.",
+                     "Secure long-lead transformers and switchgear early for data center work"),
+            "utility": R("High", "Load forecasts and transmission plans are being rewritten around large-load requests.",
+                         "Set large-load tariff terms (deposits, minimum bills, flexibility)", "Study cumulative load impacts"),
+            "investor": R("High", "Data-center-backed PPAs and co-location deals shape valuations for generation and storage.",
+                          "Diligence regulatory risk on co-location and BTM structures"),
+            "oem": R("Medium", "Demand for transformers, switchgear, UPS/BESS and gas/hybrid power solutions.",
+                     "Prioritize allocation for large-load customers with firm commitments"),
+            "largeload": R("High", "Directly sets your timeline, cost and operating obligations (curtailment, backup, financial security).",
+                           "Engage the utility early; secure capacity reservations", "Evaluate on-site generation, BESS and flexible operation",
+                           "Model tariff exposure (minimum demand charges, collateral)"),
+            "owner": R("Medium", "Existing plants near load hubs may gain co-location value.", "Screen fleet for co-location opportunities"),
+        },
+        "stages": {
+            "10% Concept": ["Load profile, redundancy target and utility service options", "On-site generation/BESS concept"],
+            "30% Preliminary": ["Substation SLD and utility interface; load-flow for service options"],
+            "60% Detailed": ["Power quality, ride-through and protection studies; BESS controls for curtailment"],
+            "90% Pre-final": ["Utility-reviewed interconnection facilities design"],
+            "IFC": ["Construction drawings for substation, MV distribution and on-site energy systems"],
+        },
+    },
+    {
+        "id": "cold_weather", "name": "Extreme weather & cold-weather reliability (NERC EOP-012 and others)",
+        "bodies": "NERC · FERC · ISOs", "jurisdiction": "US", "sectors": ["Wind", "Solar", "BESS"],
+        "pattern": r"eop-012|cold[- ]weather|winteri[sz]|extreme weather|heat wave|wildfire|hurricane|resilien",
+        "what": "Cold-weather standards require generators to identify freeze-protection measures, document design temperatures and "
+                "implement corrective actions; extreme heat and wildfire risk drive similar design changes.",
+        "roles": {
+            "engineering": R("Medium", "Design temperatures, heat tracing, enclosure HVAC and BESS thermal management must be documented.",
+                             "Record minimum design temperature and freeze-protection measures in design basis",
+                             "Check BESS HVAC and auxiliary power sizing for extreme temperatures"),
+            "developer": R("Medium", "Capex for winterization; availability guarantees tied to weather.", "Include cold-weather packages in equipment specs"),
+            "epc": R("Low", "Install freeze protection and document it.", "Verify freeze-protection installation at commissioning"),
+            "utility": R("Medium", "Resource adequacy during extremes.", "Update accreditation for weather-related outages"),
+            "investor": R("Low", "Availability and penalty risk.", "Check weather-related outage history in diligence"),
+            "oem": R("Medium", "Cold-climate packages become standard requirements.", "Offer certified cold-weather kits"),
+            "largeload": R("Medium", "Grid stress events may trigger curtailment.", "Plan on-site backup for extreme events"),
+            "owner": R("High", "Operating plants must maintain cold-weather plans, training and corrective actions.",
+                       "Annual cold-weather preparedness review and training", "Track corrective action plans after freeze events"),
+        },
+        "stages": {
+            "10% Concept": ["Site climate data; design temperature basis"],
+            "30% Preliminary": ["Equipment ratings vs. ambient extremes"], "60% Detailed": ["Heat tracing, HVAC and auxiliary load design"],
+            "90% Pre-final": ["Freeze-protection documentation package"], "IFC": ["Installation details for freeze protection"],
+        },
+    },
+    {
+        "id": "cyber", "name": "Grid cybersecurity (NERC CIP) & supply-chain security",
+        "bodies": "NERC · DOE · CISA", "jurisdiction": "US", "sectors": ["Solar", "BESS", "Wind", "Data Center"],
+        "pattern": r"\bcip-?\d*\b|cyber|supply[- ]chain (security|risk)|remote access|scada security|ransomware",
+        "what": "CIP standards and supply-chain security rules govern how plant control networks, remote access and "
+                "equipment from foreign vendors are managed, with growing focus on inverters and BESS controllers.",
+        "roles": {
+            "engineering": R("Medium", "Control-system architecture must segment networks and control remote access.",
+                             "Include an OT network architecture with segmentation and secure remote access", "Specify vendor security requirements"),
+            "developer": R("Medium", "Vendor selection may be constrained by security policies.", "Screen vendors for security posture and origin restrictions"),
+            "epc": R("Low", "Secure configuration at commissioning.", "Change default credentials; document network configuration"),
+            "utility": R("High", "Direct CIP obligations.", "Assess IBR control-center connectivity under CIP"),
+            "investor": R("Medium", "Cyber incidents are an operational and reputational risk.", "Add OT security to diligence"),
+            "oem": R("High", "Products face security requirements and possible origin restrictions.", "Provide SBOMs and security certifications"),
+            "largeload": R("Medium", "Critical-facility security expectations.", "Align site OT security with utility interface requirements"),
+            "owner": R("High", "Ongoing patching, access control and monitoring.", "Run OT vulnerability management and access reviews"),
+        },
+        "stages": {
+            "10% Concept": [], "30% Preliminary": ["SCADA/OT architecture concept"], "60% Detailed": ["Network segmentation and remote-access design"],
+            "90% Pre-final": ["Security configuration requirements"], "IFC": ["Network drawings and firewall rule documentation"],
+        },
+    },
+    # ======================================================================== Safety & codes
+    {
+        "id": "bess_safety", "name": "BESS fire & life safety (NFPA 855, UL 9540/9540A, local fire codes)",
+        "bodies": "NFPA · UL · AHJs / fire marshals", "jurisdiction": "Global", "sectors": ["BESS", "Data Center"],
+        "pattern": r"nfpa ?855|ul ?9540|9540a|fire code|battery fire|bess fire|thermal runaway|fire safety|hazard mitigation|explosion|emergency response plan",
+        "what": "Battery projects must meet NFPA 855 / IFC requirements, UL 9540 listing and UL 9540A test data; AHJs increasingly "
+                "require hazard mitigation analysis, explosion control, spacing and emergency response plans, especially after high-profile fires.",
+        "roles": {
+            "engineering": R("High", "Layout, spacing, explosion control, fire detection/suppression and access drive site footprint and permitting.",
+                             "Base layout on UL 9540A data for the selected product; confirm separation distances",
+                             "Prepare hazard mitigation analysis (HMA) and explosion-control design (NFPA 68/69)",
+                             "Engage the AHJ / fire marshal at 30% with a fire-safety design narrative",
+                             "Design emergency response access, signage and water supply as required"),
+            "developer": R("High", "Permitting risk and community opposition rise after incidents; product choice affects approvals.",
+                           "Choose products with complete UL 9540A data and strong field record",
+                           "Prepare community and first-responder engagement plans"),
+            "epc": R("High", "Installation, commissioning and first-responder training obligations.",
+                     "Verify installation per listing; commission detection/suppression with the AHJ",
+                     "Deliver first-responder training and site emergency documentation"),
+            "utility": R("Medium", "Utility-owned BESS fleets carry the same obligations.", "Standardize BESS safety specifications"),
+            "investor": R("High", "Fire events cause total-loss and reputational risk; insurance terms depend on safety design.",
+                          "Diligence UL 9540A results, HMA and insurer requirements"),
+            "oem": R("High", "Test data and listings are gating items for every sale.", "Keep UL 9540/9540A current for each configuration"),
+            "largeload": R("High", "Indoor and on-site BESS/UPS at data centers face strict code limits.", "Coordinate BESS/UPS design with local fire codes early"),
+            "owner": R("High", "Ongoing inspection, testing, maintenance and emergency planning.", "Review ERP annually; drill with local responders"),
+        },
+        "stages": {
+            "10% Concept": ["Product short-list with UL 9540A data; spacing and setback screen; AHJ identification"],
+            "30% Preliminary": ["Fire-safety design narrative; HMA scope; preliminary layout with separation distances"],
+            "60% Detailed": ["Explosion control, detection/suppression and egress design; HMA draft"],
+            "90% Pre-final": ["AHJ comments resolved; ERP draft"], "IFC": ["Fire-protection drawings; signage and access details"],
+        },
+    },
+    # ======================================================================== Trade & tax
+    {
+        "id": "trade", "name": "Tariffs, AD/CVD, FEOC & import restrictions",
+        "bodies": "USTR · Commerce · CBP · Treasury", "jurisdiction": "US", "sectors": ["Solar", "BESS", "Wind", "Data Center"],
+        "pattern": r"antidumping|anti-dumping|countervailing|ad/cvd|section (201|232|301)|uflpa|\bfeoc\b|foreign entit|prohibited foreign|import (dut|tariff|ban)|tariffs? on|customs|reciprocal tariff",
+        "what": "Duties (AD/CVD, Sections 201/232/301, reciprocal tariffs), forced-labour detentions (UFLPA) and foreign-entity-of-concern "
+                "(FEOC) rules affect the price, availability and tax-credit eligibility of modules, cells, batteries, inverters and steel.",
+        "roles": {
+            "engineering": R("Medium", "Equipment substitutions late in design are common when supply changes; design must stay vendor-flexible.",
+                             "Keep 30-60% designs vendor-agnostic where possible (module dimensions, string sizing ranges)",
+                             "Re-run string sizing, structural and electrical checks when the module or BESS vendor changes"),
+            "developer": R("High", "Capex, schedule and tax-credit eligibility all move with trade rules.",
+                           "Map supply chain origin for every major component", "Lock pricing with tariff-change clauses",
+                           "Confirm FEOC/material-assistance compliance with tax counsel"),
+            "epc": R("High", "Procurement risk: detentions, price changes and long lead times.", "Hold supplier traceability documentation; add tariff pass-through terms"),
+            "utility": R("Low", "Affects procurement costs for utility-owned projects.", "Update cost assumptions in IRPs and RFP evaluations"),
+            "investor": R("High", "Tax-credit eligibility and capex risk.", "Require supply-chain and FEOC diligence; review indemnities"),
+            "oem": R("High", "Market access and competitiveness change directly.", "Document origin and traceability; consider US manufacturing"),
+            "largeload": R("Low", "Higher cost of on-site energy systems.", "Budget for tariff exposure in BTM systems"),
+            "owner": R("Low", "Replacement parts may cost more.", "Stock critical spares before tariff changes"),
+        },
+        "stages": {
+            "10% Concept": ["Supply-chain origin screen for major equipment"], "30% Preliminary": ["Vendor-agnostic design envelope"],
+            "60% Detailed": ["Re-validation if equipment changes"], "90% Pre-final": ["Final vendor data incorporated"], "IFC": [],
+        },
+    },
+    {
+        "id": "tax_credits", "name": "US clean-energy tax credits (45Y/48E, begin-construction & FEOC rules)",
+        "bodies": "Congress · Treasury/IRS", "jurisdiction": "US", "sectors": ["Solar", "Wind", "BESS"],
+        "pattern": r"tax credit|\bitc\b|\bptc\b|45y|48e|45x|domestic content|safe[- ]harbou?r|begin(ning)? (of )?construction|inflation reduction act|\bira\b|one big beautiful|\bobbba?\b|placed in service",
+        "what": "Under the One Big Beautiful Bill Act (July 2025), wind and solar must have begun construction by 4 July 2026 or be "
+                "placed in service by 31 Dec 2027 to claim 45Y/48E; storage is not subject to that placed-in-service deadline; "
+                "FEOC / material-assistance restrictions apply from 2026.",
+        "roles": {
+            "engineering": R("High", "Schedules are now tax-driven: designs must support placed-in-service dates and begin-construction evidence.",
+                             "Prioritize IFC packages for projects relying on placed-in-service deadlines",
+                             "Support begin-construction documentation (physical work, continuous program of construction)",
+                             "Track domestic-content and FEOC data in equipment specifications"),
+            "developer": R("High", "Project economics hinge on eligibility; missed deadlines can remove the credit entirely.",
+                           "Confirm safe-harbor position and continuous-construction evidence for each project",
+                           "Re-sequence the portfolio: storage and safe-harbored projects first"),
+            "epc": R("High", "Schedule guarantees tied to placed-in-service dates carry large damages exposure.",
+                     "Align LDs and schedule float with tax deadlines", "Document continuous construction progress"),
+            "utility": R("Medium", "Procurement costs and resource-mix assumptions change.", "Update RFP pricing expectations"),
+            "investor": R("High", "Tax equity and transferability values depend on eligibility.", "Diligence begin-construction and FEOC compliance"),
+            "oem": R("High", "Demand timing and domestic-content premiums.", "Offer FEOC-compliant and domestic-content product lines"),
+            "largeload": R("Medium", "Cost of clean supply for data centers may rise for wind/solar.", "Lock PPAs with projects that have secured eligibility"),
+            "owner": R("Low", "Mostly affects new build; recapture rules matter for transfers.", "Review recapture risk before asset sales"),
+        },
+        "stages": {
+            "10% Concept": ["Identify tax-credit pathway and deadline for the project"],
+            "30% Preliminary": ["Schedule plan to placed-in-service; long-lead items"],
+            "60% Detailed": ["Domestic-content / FEOC data in specifications"],
+            "90% Pre-final": ["Accelerated IFC packages for critical path"], "IFC": ["Issue packages that enable physical work start"],
+        },
+    },
+    # ======================================================================== State & procurement
+    {
+        "id": "state_procurement", "name": "State procurement, IRPs, RPS & storage targets",
+        "bodies": "State PUCs/PSCs · Legislatures", "jurisdiction": "US", "sectors": ["Solar", "BESS", "Wind", "Data Center"],
+        "pattern": r"\bpucs?\b|\bpscs?\b|public (utilities|service) commission|integrated resource plan|\birps?\b|renewable portfolio|\brps\b|clean energy standard|storage (target|mandate)|procurement order",
+        "what": "State commissions approve utility resource plans and order procurements; new targets for storage and clean energy "
+                "create RFP pipelines and set evaluation criteria.",
+        "roles": {
+            "engineering": R("Medium", "RFP responses need feasibility-level designs and energy yield/BESS sizing quickly.",
+                             "Prepare 10% concept templates for likely RFPs", "Pre-screen sites against RFP technical criteria"),
+            "developer": R("High", "Defines the near-term offtake pipeline.", "Map sites to upcoming RFPs; prepare bids early"),
+            "epc": R("Medium", "Pipeline visibility.", "Pre-qualify with utilities issuing RFPs"),
+            "utility": R("High", "Direct obligation to procure and report.", "Plan RFP calendar and evaluation methodology"),
+            "investor": R("Medium", "Contracted revenue pipeline.", "Track awarded volumes and pricing"),
+            "oem": R("Medium", "Demand forecast.", "Align capacity with state procurement timelines"),
+            "largeload": R("Medium", "Large-load growth is reshaping IRPs.", "Participate in IRP proceedings to secure supply"),
+            "owner": R("Low", "Repowering and storage-addition opportunities.", "Bid existing sites into storage RFPs"),
+        },
+        "stages": {"10% Concept": ["RFP-ready concept design and yield/sizing"], "30% Preliminary": [], "60% Detailed": [],
+                   "90% Pre-final": [], "IFC": []},
+    },
+    {
+        "id": "permitting", "name": "Permitting, siting & environmental review",
+        "bodies": "Federal / state / local agencies", "jurisdiction": "Global", "sectors": ["Solar", "BESS", "Wind", "Data Center"],
+        "pattern": r"\bnepa\b|permit(ting|s)?\b|siting|zoning|setback|environmental (review|impact|clearance)|eagle|wetland|\bblm\b|moratorium|land use",
+        "what": "Siting rules, setbacks, moratoria and environmental reviews determine what can be built where and how long approvals take.",
+        "roles": {
+            "engineering": R("Medium", "Setbacks and environmental constraints change layouts and capacity.",
+                             "Update constraint maps and re-run layouts", "Prepare permit-level drawings and studies (drainage, glare, noise)"),
+            "developer": R("High", "Directly affects pipeline viability and timeline.", "Re-screen sites against new rules; engage communities early"),
+            "epc": R("Low", "Construction conditions and environmental compliance.", "Include permit conditions in construction plans"),
+            "utility": R("Low", "Affects timing of contracted projects.", "Monitor contracted project permitting risk"),
+            "investor": R("Medium", "Permitting risk drives development-stage valuations.", "Diligence permit status and appeal risk"),
+            "oem": R("Low", "Indirect.", "-"),
+            "largeload": R("High", "Data center zoning, water and noise rules are tightening in many regions.", "Screen sites for zoning and water constraints"),
+            "owner": R("Low", "Permit compliance during operations.", "Track permit conditions and renewals"),
+        },
+        "stages": {"10% Concept": ["Constraint mapping; buildable-area analysis"], "30% Preliminary": ["Permit-level layout and studies"],
+                   "60% Detailed": ["Permit conditions incorporated"], "90% Pre-final": [], "IFC": ["Environmental controls on drawings"]},
+    },
+    {
+        "id": "market_rules", "name": "Wholesale market rules, capacity accreditation & ancillary services",
+        "bodies": "FERC · ISOs/RTOs", "jurisdiction": "Global", "sectors": ["BESS", "Solar", "Wind"],
+        "pattern": r"capacity (market|auction|accreditation)|ancillary|\belcc\b|accreditation|market (rule|design|reform)|frequency (response|regulation)|energy-only|scarcity pricing|resource adequacy",
+        "what": "Changes in capacity accreditation (ELCC), ancillary-service products and market design directly change revenue for storage and renewables.",
+        "roles": {
+            "engineering": R("Medium", "BESS duration and controls should match the products that are actually paid for.",
+                             "Re-run BESS sizing/duration trade-offs against new accreditation", "Ensure controls support required ancillary services"),
+            "developer": R("High", "Revenue stack and project sizing change.", "Re-model revenues; adjust duration and augmentation plans"),
+            "epc": R("Low", "Indirect.", "-"),
+            "utility": R("High", "Resource adequacy planning depends on accreditation.", "Update planning reserve and accreditation methods"),
+            "investor": R("High", "Merchant revenue assumptions shift.", "Stress-test revenue models"),
+            "oem": R("Medium", "Demand shifts toward longer-duration or faster-response products.", "Align product roadmap"),
+            "largeload": R("Medium", "Flexible loads may earn demand-response value.", "Assess demand-response participation"),
+            "owner": R("High", "Operating strategy and bidding change.", "Update dispatch and bidding strategy"),
+        },
+        "stages": {"10% Concept": ["BESS duration vs. market products"], "30% Preliminary": ["Augmentation strategy"],
+                   "60% Detailed": ["Controls for ancillary services"], "90% Pre-final": [], "IFC": []},
+    },
+    {
+        "id": "supply_prices", "name": "Equipment prices & supply chain (modules, cells, batteries, transformers)",
+        "bodies": "Market", "jurisdiction": "Global", "sectors": ["Solar", "BESS", "Wind", "Data Center"],
+        "pattern": r"prices? (fall|drop|decline|rise|surge|hit|record)|polysilicon|cell prices|module prices|lithium (price|carbonate)|oversupply|supply glut|lead times?|transformer shortage",
+        "what": "Price and lead-time moves for modules, cells, batteries and HV equipment change project economics and schedules.",
+        "roles": {
+            "engineering": R("Low", "Equipment choices and DC/AC ratios may be re-optimized.", "Re-optimize DC/AC ratio or BESS configuration on major price moves"),
+            "developer": R("Medium", "Capex and bid pricing.", "Update bid pricing; time procurement"),
+            "epc": R("Medium", "Pricing risk on fixed-price contracts.", "Index or hedge major equipment pricing"),
+            "utility": R("Low", "Procurement cost expectations.", "Update cost assumptions"),
+            "investor": R("Medium", "Returns sensitivity.", "Refresh capex assumptions"),
+            "oem": R("High", "Margins and competitiveness.", "Adjust pricing and capacity"),
+            "largeload": R("Low", "On-site system costs.", "-"),
+            "owner": R("Low", "Repowering and spares economics.", "Reassess repowering cases"),
+        },
+        "stages": {"10% Concept": ["Update cost basis for feasibility"], "30% Preliminary": ["DC/AC and configuration optimization"],
+                   "60% Detailed": [], "90% Pre-final": [], "IFC": []},
+    },
+    # ======================================================================== India
+    {
+        "id": "india_almm", "name": "India ALMM (List-I modules, List-II cells), DCR & customs duty",
+        "bodies": "MNRE · Ministry of Finance", "jurisdiction": "India", "sectors": ["Solar"],
+        "pattern": r"\balmm\b|list-?(i|ii|iii|1|2|3)\b.{0,20}(cell|module|wafer)|\bdcr\b|domestic content requirement|basic customs duty|\bbcd\b",
+        "what": "ALMM List-II for solar cells applies from 1 June 2026 (List-I modules must use List-II cells for covered projects; "
+                "List-III for wafers proposed from 1 June 2028). Exemptions depend on bid dates and project category.",
+        "roles": {
+            "engineering": R("High", "Module/cell selection narrows to listed manufacturers; module datasheets change string design and layouts.",
+                             "Restrict module options in specs to ALMM List-I models with List-II cells (unless exempt)",
+                             "Re-run string sizing, energy yield and structural design on module change",
+                             "Document ALMM compliance in the design basis and procurement specs"),
+            "developer": R("High", "Supply availability and price of compliant modules drive bid tariffs and timelines.",
+                           "Confirm each project's exemption status (bid date, category)", "Secure compliant supply before bidding"),
+            "epc": R("High", "Procurement must deliver compliant modules with traceable cells.", "Verify cell traceability documents on delivery"),
+            "utility": R("Medium", "DISCOM tender tariffs and timelines reflect domestic supply.", "Align tender timelines with supply capacity"),
+            "investor": R("Medium", "Compliance affects eligibility and tariffs.", "Diligence ALMM compliance and exemption claims"),
+            "oem": R("High", "Domestic cell capacity becomes the bottleneck and the opportunity.", "Expand List-II-eligible cell capacity"),
+            "largeload": R("Low", "Captive/open-access solar costs for data centers.", "Factor ALMM costs into captive power plans"),
+            "owner": R("Low", "Affects replacements and expansions.", "Check ALMM requirements for capacity additions"),
+        },
+        "stages": {"10% Concept": ["ALMM/DCR applicability screen"], "30% Preliminary": ["Module envelope limited to compliant models"],
+                   "60% Detailed": ["String sizing/yield on selected module"], "90% Pre-final": ["Final module datasheet incorporated"],
+                   "IFC": ["Procurement specs with ALMM compliance clauses"]},
+    },
+    {
+        "id": "india_grid", "name": "India grid connectivity, GNA & CEA technical standards",
+        "bodies": "CERC · CEA · Grid-India · CTUIL", "jurisdiction": "India", "sectors": ["Solar", "Wind", "BESS"],
+        "pattern": r"\bcerc\b|\bcea\b|connectivity|general network access|\bgna\b|\bists\b|deviation settlement|\bdsm\b|grid code|forecasting and scheduling|ctuil|grid-?india",
+        "what": "CERC connectivity/GNA regulations, CEA technical standards for connectivity and the grid code govern how RE and BESS "
+                "connect to the ISTS, with requirements for reactive support, ride-through, forecasting and deviation settlement.",
+        "roles": {
+            "engineering": R("High", "Connectivity applications and CEA technical standards drive substation, reactive and protection design.",
+                             "Design to CEA technical standards for connectivity (reactive capability, LVRT/HVRT, power quality)",
+                             "Prepare connectivity application data and compliance studies", "Include forecasting & scheduling interfaces in SCADA design"),
+            "developer": R("High", "Connectivity timelines and charges set COD feasibility.", "Secure connectivity early; track ISTS charge treatment"),
+            "epc": R("Medium", "Pooling substation and transmission interfaces.", "Coordinate CTUIL milestones with construction"),
+            "utility": R("High", "Transmission planning and scheduling obligations.", "Plan ISTS expansion around RE zones"),
+            "investor": R("Medium", "DSM penalties and curtailment affect revenue.", "Diligence forecasting accuracy and connectivity status"),
+            "oem": R("Medium", "Inverters/PCS must meet CEA standards.", "Certify products to CEA requirements"),
+            "largeload": R("Medium", "Green open access and connectivity for data center supply.", "Plan open-access and connectivity routes"),
+            "owner": R("High", "Forecasting, scheduling and DSM exposure in operations.", "Improve forecasting; monitor DSM charges"),
+        },
+        "stages": {"10% Concept": ["Connectivity route and substation availability"], "30% Preliminary": ["Reactive and protection concept per CEA"],
+                   "60% Detailed": ["Compliance studies for connectivity"], "90% Pre-final": ["Final settings and SCADA interfaces"],
+                   "IFC": ["Substation and bay drawings"]},
+    },
+    {
+        "id": "india_tenders", "name": "India tender design: FDRE, RTC, BESS VGF & MNRE schemes",
+        "bodies": "MNRE · SECI · NTPC · NHPC · SJVN · State DISCOMs", "jurisdiction": "India", "sectors": ["Solar", "Wind", "BESS"],
+        "pattern": r"\bfdre\b|firm and dispatchable|round[- ]the[- ]clock|\brtc\b|viability gap|\bvgf\b|peak power|assured peak|mnre (guidelines|scheme)|pm[- ]kusum|pm surya|\brfs\b|request for selection",
+        "what": "Indian auctions increasingly require firm, dispatchable or peak supply (FDRE, RTC, assured peak), pairing solar/wind with BESS; "
+                "VGF schemes support standalone storage.",
+        "roles": {
+            "engineering": R("High", "Hybrid sizing (solar + wind + BESS) to meet availability and peak obligations is the core technical risk in bids.",
+                             "Run hourly hybrid sizing against the tender's availability/peak requirements",
+                             "Size BESS power/energy and augmentation for the contract term", "Design controls for dispatch commitments"),
+            "developer": R("High", "Bid competitiveness depends on optimized hybrid configuration.", "Optimize configuration per tender; price shortfall penalties"),
+            "epc": R("Medium", "Integrated hybrid EPC scope.", "Build hybrid EPC capability and BESS integration"),
+            "utility": R("High", "Procurement design to meet peak demand.", "Set availability and penalty structures"),
+            "investor": R("Medium", "Penalty exposure for shortfall.", "Stress-test availability assumptions"),
+            "oem": R("Medium", "Large BESS demand.", "Prepare for domestic BESS volume"),
+            "largeload": R("Medium", "RTC supply suits data center load profiles.", "Evaluate RTC/FDRE supply for campuses"),
+            "owner": R("Medium", "Dispatch performance obligations.", "Monitor availability vs. contract"),
+        },
+        "stages": {"10% Concept": ["Hybrid sizing vs. tender requirements"], "30% Preliminary": ["BESS sizing and augmentation plan"],
+                   "60% Detailed": ["Hybrid controls and EMS design"], "90% Pre-final": [], "IFC": []},
+    },
+    # ======================================================================== UK / EU
+    {
+        "id": "uk_eu_grid", "name": "UK/EU grid connection reform & network codes",
+        "bodies": "Ofgem · NESO · ENTSO-E · European Commission", "jurisdiction": "UK/EU", "sectors": ["Solar", "Wind", "BESS", "Data Center"],
+        "pattern": r"\bofgem\b|\bneso\b|gate ?2|connection reform|network code|requirements for generators|\brfg\b|net[- ]zero industry act|\bnzia\b|grid connection queue",
+        "what": "Great Britain's connection reform (Gate 2 readiness criteria) and EU network codes / NZIA reshape queue positions, "
+                "technical requirements and non-price criteria in auctions.",
+        "roles": {
+            "engineering": R("Medium", "Readiness evidence and code compliance studies must be produced earlier.",
+                             "Prepare readiness evidence (site, design maturity)", "Check RfG/Grid Code compliance requirements"),
+            "developer": R("High", "Queue positions may be re-ordered; non-ready projects lose places.", "Evidence readiness; rationalize pipeline"),
+            "epc": R("Low", "Timing of starts.", "Track reprioritized connection dates"),
+            "utility": R("High", "TSOs/DNOs implement new processes.", "Process re-ordering and offers"),
+            "investor": R("High", "Valuation of development pipelines.", "Re-value queue positions"),
+            "oem": R("Medium", "Non-price criteria (NZIA) affect supplier selection.", "Prepare sustainability/resilience documentation"),
+            "largeload": R("Medium", "Demand connections also reformed.", "Review demand connection offers"),
+            "owner": R("Low", "Indirect.", "-"),
+        },
+        "stages": {"10% Concept": ["Readiness evidence package"], "30% Preliminary": ["Grid code compliance plan"],
+                   "60% Detailed": ["Compliance studies"], "90% Pre-final": [], "IFC": []},
+    },
+]
+SHORT = {"nerc_ibr": "NERC IBR rules", "ieee2800": "IEEE 2800 / 1547", "ferc_interconnection": "Interconnection reform",
+         "ferc_transmission": "Transmission planning", "large_load": "Large loads / co-location", "cold_weather": "Extreme weather",
+         "cyber": "Cyber / CIP", "bess_safety": "BESS fire safety", "trade": "Tariffs & FEOC", "tax_credits": "Tax credits",
+         "state_procurement": "State procurement", "permitting": "Permitting & siting", "market_rules": "Market rules",
+         "supply_prices": "Equipment prices", "india_almm": "India ALMM / DCR", "india_grid": "India connectivity",
+         "india_tenders": "India FDRE / RTC", "uk_eu_grid": "UK/EU grid reform"}
+for pb in PLAYBOOKS:
+    pb["_rx"] = re.compile(pb["pattern"], re.I)
+    pb["short"] = SHORT.get(pb["id"], pb["name"][:24])
+
+# ----------------------------------------------------------------------------- generic perspectives
+GENERIC = {
+    "RFP / Tender": {
+        "name": "New procurement / tender",
+        "roles": {
+            "engineering": R("Medium", "Opportunity for owner's-engineer, bid-support and design scopes.",
+                             "Contact likely bidders to offer 10%-30% bid designs, yield/BESS sizing and interconnection studies",
+                             "Check technical requirements (availability, duration, grid code) for design implications"),
+            "developer": R("High", "New offtake opportunity.", "Bid/no-bid review: site fit, interconnection, price", "Line up EPC and engineering partners"),
+            "epc": R("Medium", "Future EPC pipeline.", "Pre-qualify and support bidders with pricing"),
+            "utility": R("Low", "Peer procurement signal.", "Benchmark terms and pricing"),
+            "investor": R("Low", "Pipeline indicator.", "Track awards and tariffs"),
+            "oem": R("Medium", "Demand signal for equipment.", "Engage bidders with indicative pricing"),
+            "largeload": R("Low", "Supply additions in the region.", "Monitor for potential PPA counterparties"),
+            "owner": R("Low", "Repowering/expansion opportunity.", "Consider bidding existing sites"),
+        },
+        "stages": {"10% Concept": ["Bid-stage concept, yield/sizing and cost estimate"], "30% Preliminary": ["Bid technical submission support"],
+                   "60% Detailed": [], "90% Pre-final": [], "IFC": []},
+    },
+    "Deals & Finance": {
+        "name": "Deal, PPA or financing",
+        "roles": {
+            "engineering": R("Low", "Signals projects moving toward construction: owner's-engineer, lender's-engineer and design scopes.",
+                             "Offer independent engineer / design services to the counterparties", "Track financial close dates for IFC demand"),
+            "developer": R("Medium", "Pricing and partner benchmarks.", "Benchmark PPA terms and valuation"),
+            "epc": R("Medium", "Projects approaching NTP.", "Contact sponsors for EPC tenders"),
+            "utility": R("Low", "Market activity.", "-"),
+            "investor": R("High", "Comparable transactions and valuation signals.", "Update comps and pipeline"),
+            "oem": R("Medium", "Upcoming orders.", "Engage new owners for supply"),
+            "largeload": R("Medium", "Clean supply contracting trends.", "Benchmark PPA structures"),
+            "owner": R("Low", "Portfolio market values.", "Track valuation multiples"),
+        },
+        "stages": {"10% Concept": [], "30% Preliminary": [], "60% Detailed": ["Lender technical diligence support"],
+                   "90% Pre-final": [], "IFC": ["IFC packages ahead of NTP"]},
+    },
+    "Projects": {
+        "name": "Project milestone",
+        "roles": {
+            "engineering": R("Low", "Reference point for design benchmarks and competitor activity.", "Capture lessons learned and benchmarks"),
+            "developer": R("Low", "Competitor activity.", "Benchmark timelines and configuration"),
+            "epc": R("Low", "Competitor activity.", "Benchmark schedule and costs"),
+            "utility": R("Low", "New resources on the system.", "Update models"),
+            "investor": R("Low", "Operating asset additions.", "-"),
+            "oem": R("Low", "Reference installations.", "-"),
+            "largeload": R("Low", "Regional supply additions.", "-"),
+            "owner": R("Low", "Fleet benchmarks.", "-"),
+        },
+        "stages": {s: [] for s in STAGES},
+    },
+}
+GENERIC["News"] = GENERIC["Projects"]
+GENERIC["Policy & Regulation"] = {
+    "name": "Policy or regulatory change",
+    "roles": {r: R("Medium", "Regulatory change that may alter requirements, costs or timelines.",
+                   "Read the source order/notice and confirm applicability", "Log in the regulatory register with an owner and due date")
+              for r in ROLES},
+    "stages": {"10% Concept": ["Applicability screen"], "30% Preliminary": ["Update Basis of Design if applicable"],
+               "60% Detailed": [], "90% Pre-final": [], "IFC": []},
+}
+
+
+def match_playbooks(title: str, summary: str = "", sectors=None, max_n: int = 2):
+    """Return playbooks triggered by the text (headline hits rank above summary-only hits)."""
+    title = title or ""
+    text = f"{title} {summary or ''}"
+    hits = []
+    for pb in PLAYBOOKS:
+        if pb["_rx"].search(title):
+            hits.append((2, pb))
+        elif pb["_rx"].search(text):
+            hits.append((1, pb))
+    hits.sort(key=lambda x: -x[0])
+    return [pb for _, pb in hits[:max_n]]
+
+
+def perspective(item: dict, role: str):
+    """Combined view for one item and one role: list of (source_name, guidance, stages, playbook_or_None)."""
+    is_tender = item.get("type") == "RFP / Tender"
+    pbs = match_playbooks(item.get("title", ""), item.get("summary", ""), item.get("sectors"), max_n=1 if is_tender else 2)
+    if not pbs and "Data Center" in (item.get("sectors") or []):   # campus/load stories -> large-load playbook
+        pbs = [pb for pb in PLAYBOOKS if pb["id"] == "large_load"]
+    out = []
+    if is_tender:                      # a tender is first an opportunity (by procurement archetype), then rules to design to
+        rfps = match_rfps(item.get("title", ""), item.get("summary", ""))
+        for rf in rfps:
+            out.append((rf["name"], rfp_guidance(rf, role), rf["stages"], None))
+        if not rfps:
+            gen = GENERIC["RFP / Tender"]
+            out.append((gen["name"], gen["roles"][role], gen["stages"], None))
+    for pb in pbs:
+        g = pb["roles"].get(role)
+        if g:
+            out.append((pb["name"], g, pb["stages"], pb))
+    if not out:
+        gen = GENERIC.get(item.get("type"), GENERIC["News"])
+        out.append((gen["name"], gen["roles"][role], gen["stages"], None))
+    return out
+
+
+def severity_of(views) -> str:
+    best = max((SEV_ORDER[g["severity"]] for _, g, _, _ in views), default=1)
+    return {3: "High", 2: "Medium", 1: "Low"}[best]
+
+
+def all_perspectives(item: dict):
+    """{role: (views, severity)} for every stakeholder."""
+    out = {}
+    for r in ROLES:
+        v = perspective(item, r)
+        out[r] = (v, severity_of(v))
+    return out
+
+# ======================================================================
+# core/newspaper.py
+# ======================================================================
+# Broadsheet-style PDF newspaper of the latest energy news.
+#
+# Layout rules
+#   * Front page: masthead, numbers strip, lead story and a Tender Watch table sized to its content,
+#     then five news columns.
+#   * Every story opens with a dateline: the date and hour it was published, in the edition's time zone.
+#   * Pages are always full: once the edition's own stories are placed, the remaining space on the last
+#     page is filled with the next most recent stories ("More from the wire") from a top-up pool.
+import io
+import re
+from datetime import datetime, timezone
+from xml.sax.saxutils import escape
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_JUSTIFY
+from reportlab.lib.pagesizes import A3
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import (BaseDocTemplate, Flowable, Frame, FrameBreak, KeepInFrame, KeepTogether, NextPageTemplate,
+                                PageTemplate, Paragraph, Spacer, Table, TableStyle)
+from reportlab.graphics.charts.barcharts import HorizontalBarChart, VerticalBarChart
+from reportlab.graphics.shapes import Drawing, String
+from reportlab.platypus import PageBreak
+from reportlab.platypus.flowables import HRFlowable
+
+
+PAPER = colors.HexColor("#FCE9DC")
+INKC = colors.HexColor("#111111")
+RULE = colors.HexColor("#B8957F")
+REDC = colors.HexColor("#A50E0E")
+GREY = colors.HexColor("#555555")
+
+W, H = A3
+M = 14 * mm
+NCOLS = 5
+GUTTER = 6 * mm
+COL_W = (W - 2 * M - (NCOLS - 1) * GUTTER) / NCOLS
+MAST_H = 78 * mm
+FOOT = 8 * mm
+
+SECTIONS = [
+    ("RFP / Tender", "TENDERS & RFPs"),
+    ("Solar", "SOLAR"),
+    ("BESS", "ENERGY STORAGE"),
+    ("Wind", "WIND"),
+    ("Data Center", "DATA CENTRES & LARGE LOADS"),
+    ("Policy & Regulation", "POLICY & REGULATION"),
+    ("Deals & Finance", "DEALS, PPAs & FINANCE"),
+    ("Grid", "GRID & MARKETS"),
+]
+TZ_LABEL = {"UTC": "UTC", "Asia/Kolkata": "IST", "America/New_York": "ET", "Europe/London": "UK",
+            "Australia/Sydney": "AEST", "Asia/Dubai": "GST"}
+
+# ---------------------------------------------------------------- text helpers
+_REPL = {"₹": "Rs ", "→": "->", "←": "<-", " ": " ", " ": " ", " ": " ", "‑": "-"}
+
+
+def clean(text) -> str:
+    if not isinstance(text, str):
+        return ""
+    for a, b in _REPL.items():
+        text = text.replace(a, b)
+    text = text.encode("cp1252", errors="ignore").decode("cp1252")   # standard PDF fonts = cp1252
+    return escape(re.sub(r"\s+", " ", text).strip())
+
+
+def cap_text(r) -> str:
+    parts = []
+    if r.get("capacity_mw", 0) and r["capacity_mw"] > 0:
+        v = r["capacity_mw"]
+        parts.append(f"{v / 1000:,.1f} GW".replace(".0 ", " ") if v >= 1000 else f"{v:,.0f} MW")
+    if r.get("capacity_mwh", 0) and r["capacity_mwh"] > 0:
+        v = r["capacity_mwh"]
+        parts.append(f"{v / 1000:,.1f} GWh".replace(".0 ", " ") if v >= 1000 else f"{v:,.0f} MWh")
+    return " / ".join(parts)
+
+
+# ---------------------------------------------------------------- styles
+S = {
+    "lead": ParagraphStyle("lead", fontName="Times-Bold", fontSize=38, leading=40, textColor=INKC, spaceAfter=6),
+    "deck": ParagraphStyle("deck", fontName="Times-Italic", fontSize=14, leading=18, textColor=colors.HexColor("#333333"), spaceAfter=5),
+    "by": ParagraphStyle("by", fontName="Helvetica-Bold", fontSize=8, leading=10, textColor=REDC, spaceAfter=4),
+    "date": ParagraphStyle("date", fontName="Helvetica-Bold", fontSize=7, leading=8.6, textColor=REDC, spaceAfter=1.5),
+    "body": ParagraphStyle("body", fontName="Times-Roman", fontSize=9.2, leading=11.6, alignment=TA_JUSTIFY, textColor=INKC, spaceAfter=3),
+    "h1": ParagraphStyle("h1", fontName="Times-Bold", fontSize=17, leading=19, textColor=INKC, spaceAfter=3),
+    "h2": ParagraphStyle("h2", fontName="Times-Bold", fontSize=12.5, leading=14.5, textColor=INKC, spaceAfter=2),
+    "h3": ParagraphStyle("h3", fontName="Times-Bold", fontSize=10.5, leading=12.4, textColor=INKC, spaceAfter=1.5),
+    "meta": ParagraphStyle("meta", fontName="Helvetica", fontSize=6.6, leading=8.2, textColor=GREY, spaceAfter=2),
+    "sect": ParagraphStyle("sect", fontName="Helvetica-Bold", fontSize=9, leading=11, textColor=colors.white),
+    "cell": ParagraphStyle("cell", fontName="Times-Roman", fontSize=9, leading=11, textColor=INKC),
+    "cellr": ParagraphStyle("cellr", fontName="Helvetica-Bold", fontSize=7, leading=8.6, textColor=REDC),
+    "cellb": ParagraphStyle("cellb", fontName="Helvetica-Bold", fontSize=7.2, leading=8.5, textColor=INKC),
+    "takeh": ParagraphStyle("takeh", fontName="Helvetica-Bold", fontSize=6.6, leading=8.2, textColor=REDC, spaceAfter=1.5),
+    "takei": ParagraphStyle("takei", fontName="Times-Italic", fontSize=8.4, leading=10.2, textColor=INKC, spaceAfter=1.5),
+    "takea": ParagraphStyle("takea", fontName="Times-Roman", fontSize=8.2, leading=9.8, textColor=INKC, leftIndent=7,
+                            bulletIndent=0, spaceAfter=0.6),
+    "takes": ParagraphStyle("takes", fontName="Helvetica-Bold", fontSize=6.2, leading=8, textColor=GREY),
+    "ah1": ParagraphStyle("ah1", fontName="Times-Bold", fontSize=34, leading=36, textColor=INKC, spaceAfter=2),
+    "ahs": ParagraphStyle("ahs", fontName="Helvetica-Bold", fontSize=8.5, leading=11, textColor=REDC, spaceAfter=8),
+    "tcell": ParagraphStyle("tcell", fontName="Times-Roman", fontSize=8.6, leading=10.4, textColor=INKC),
+    "tcellb": ParagraphStyle("tcellb", fontName="Times-Bold", fontSize=8.8, leading=10.6, textColor=INKC),
+    "tcells": ParagraphStyle("tcells", fontName="Helvetica", fontSize=6.6, leading=8, textColor=GREY),
+    "exh": ParagraphStyle("exh", fontName="Helvetica-Bold", fontSize=8.2, leading=10, textColor=REDC, spaceAfter=4),
+    "exi": ParagraphStyle("exi", fontName="Times-Roman", fontSize=9.6, leading=11.8, textColor=INKC, spaceAfter=3.5),
+    "small": ParagraphStyle("small", fontName="Times-Roman", fontSize=8.4, leading=10.4, textColor=INKC, spaceAfter=3),
+    "more": ParagraphStyle("more", fontName="Helvetica-Bold", fontSize=6.6, leading=9, textColor=REDC, spaceAfter=6),
+}
+
+
+def section_bar(title: str, width: float = COL_W):
+    t = Table([[Paragraph(title, S["sect"])]], colWidths=[width])
+    t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), REDC), ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                           ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                           ("LINEBELOW", (0, 0), (-1, -1), 1.2, INKC)]))
+    return t
+
+
+def rule(width=0.6, color=INKC, space=4):
+    return HRFlowable(width="100%", thickness=width, color=color, spaceBefore=space, spaceAfter=space)
+
+
+class Edition:
+    """Per-build settings shared by the helpers (time zone)."""
+
+    def __init__(self, tz: str):
+        self.tz = ZoneInfo(tz)
+        self.tzl = TZ_LABEL.get(tz, tz)
+
+    def stamp(self, ts, fmt="%a %d %b %Y · %H:%M"):
+        if pd.isna(ts):
+            return ""
+        return f"{pd.Timestamp(ts).tz_convert(self.tz):{fmt}} {self.tzl}".upper().replace("·", "&middot;")
+
+
+def take_box(views, sev, role, width=COL_W):
+    """Boxed 'Engineering take' (or other perspective) placed under a story."""
+    lab = ROLES[role][0].upper()
+    parts = [Paragraph(f"&#9650; ACTIONS FOR THIS STORY &middot; {clean(lab)} &middot; {sev.upper()} IMPACT", S["takeh"]),
+             Paragraph(clean(views[0][1]["impact"]), S["takei"])]
+    acts = []
+    for _, g, _, _ in views:
+        acts += [a for a in g["actions"] if a and a != "-"]
+    for a in acts[:3]:
+        parts.append(Paragraph(clean(a), S["takea"], bulletText="\u2022"))
+    if role == "engineering":
+        stg = [st.split()[0] for st in STAGES if any(v[2].get(st) for v in views)]
+        if stg:
+            parts.append(Paragraph("DESIGN STAGES: " + " &middot; ".join(stg), S["takes"]))
+    t = Table([[parts]], colWidths=[width])
+    t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFF6EE")),
+                           ("LINEBEFORE", (0, 0), (0, -1), 2.2, REDC), ("BOX", (0, 0), (-1, -1), .3, RULE),
+                           ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+                           ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]))
+    return t
+
+
+ROLE_SHORT = {"engineering": "Engineering", "developer": "Developer", "epc": "EPC", "utility": "Utility",
+              "investor": "Investor", "oem": "OEM", "largeload": "Large load", "owner": "Owner/O&M"}
+
+
+def take_box_all(ap, width=COL_W):
+    rows = [[Paragraph("&#9650; ACTIONS FOR THIS STORY &middot; ALL PERSPECTIVES", S["takeh"]), "", ""]]
+    for role_, (vs, sev) in ap.items():
+        act = next((a for v in vs for a in v[1]["actions"] if a and a != "-"), "Monitor")
+        if len(act) > 78:
+            act = act[:78].rsplit(" ", 1)[0] + "..."
+        rows.append([Paragraph(f"<b>{ROLE_SHORT[role_]}</b>", S["takes"]),
+                     Paragraph(f"<b>{sev[0]}</b>", ParagraphStyle("sv", parent=S["takes"],
+                               textColor=REDC if sev == "High" else (colors.HexColor("#B45309") if sev == "Medium" else GREY))),
+                     Paragraph(clean(act), ParagraphStyle("ta", parent=S["takea"], fontSize=7, leading=8.2, leftIndent=0))])
+    t = Table(rows, colWidths=[width * .27, width * .07, width * .66])
+    t.setStyle(TableStyle([("SPAN", (0, 0), (-1, 0)), ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFF6EE")),
+                           ("LINEBEFORE", (0, 0), (0, -1), 2.2, REDC), ("BOX", (0, 0), (-1, -1), .3, RULE),
+                           ("LINEBELOW", (0, 1), (-1, -2), .2, colors.HexColor("#EBD3C3")), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                           ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+                           ("TOPPADDING", (0, 0), (-1, -1), 1.6), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.6)]))
+    return t
+
+
+def story_block(r, ed: Edition, size="h2", with_summary=True, take=None):
+    place = ", ".join(c for c in r["countries"][:2] if c != "Global")
+    meta = clean(str(r["publisher"])).upper() + (f" &middot; {clean(place).upper()}" if place else "")
+    out = [Paragraph(ed.stamp(r["published"]), S["date"]),
+           Paragraph(f'<a href="{escape(r["link"])}">{clean(r["title"])}</a>', S[size]),
+           Paragraph(meta, S["meta"])]
+    summ = clean(r.get("summary", ""))
+    if with_summary and summ and summ.lower()[:40] != clean(r["title"]).lower()[:40]:
+        out.append(Paragraph(summ, S["body"]))
+    cap = cap_text(r)
+    extra = []
+    if cap:
+        extra.append(f"<b>Capacity:</b> {cap}")
+    if pd.notna(r.get("deadline")):
+        extra.append(f"<b>Bid due:</b> {pd.Timestamp(r['deadline']):%d %b %Y}")
+    if extra:
+        out.append(Paragraph(" &nbsp;|&nbsp; ".join(extra), S["body"]))
+    out.append(Paragraph(f'<a href="{escape(r["link"])}">READ MORE &raquo;</a>', S["more"]))
+    if take is not None:
+        out += [take, Spacer(1, 4)]
+    return out
+
+
+# ---------------------------------------------------------------- charts & annex tables
+def bar_chart(title, labels, values, w, h, horizontal=True, color=REDC):
+    d = Drawing(w, h)
+    d.add(String(0, h - 10, title.upper(), fontName="Helvetica-Bold", fontSize=7.5, fillColor=INKC))
+    if not values or max(values) <= 0:
+        d.add(String(0, h - 26, "No data in this edition.", fontName="Times-Italic", fontSize=8, fillColor=GREY))
+        return d
+    bc = HorizontalBarChart() if horizontal else VerticalBarChart()
+    if horizontal:
+        labels, values = labels[::-1], values[::-1]
+        bc.x, bc.y, bc.width, bc.height = 78, 4, w - 100, h - 22
+    else:
+        bc.x, bc.y, bc.width, bc.height = 22, 16, w - 30, h - 34
+    bc.data = [values]
+    bc.categoryAxis.categoryNames = [str(x)[:16] for x in labels]
+    bc.categoryAxis.labels.fontName = "Helvetica"
+    bc.categoryAxis.labels.fontSize = 6.8
+    bc.categoryAxis.strokeColor = RULE
+    bc.valueAxis.valueMin = 0
+    bc.valueAxis.labels.fontSize = 6
+    bc.valueAxis.strokeColor = RULE
+    bc.valueAxis.gridStrokeColor = colors.HexColor("#E8D3C4")
+    bc.valueAxis.visibleGrid = 1
+    bc.bars[0].fillColor = color
+    bc.bars[0].strokeColor = None
+    bc.barLabelFormat = "%d" if all(float(v).is_integer() for v in values) else "%.1f"
+    bc.barLabels.fontSize = 6.5
+    bc.barLabels.nudge = 7
+    if horizontal:
+        bc.barLabels.boxAnchor = "w"
+    d.add(bc)
+    return d
+
+
+def grid_table(rows, widths, header=True):
+    t = Table(rows, colWidths=widths, repeatRows=1 if header else 0)
+    style = [("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBELOW", (0, 1), (-1, -1), .3, RULE),
+             ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+             ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4)]
+    if header:
+        style += [("LINEABOVE", (0, 0), (-1, 0), 1.5, INKC), ("LINEBELOW", (0, 0), (-1, 0), .8, INKC),
+                  ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F6DCCB"))]
+    t.setStyle(TableStyle(style))
+    return t
+
+
+def hp(text):
+    return Paragraph(f"<b>{text}</b>", S["cellb"])
+
+
+def tender_table(rfp: pd.DataFrame, width: float, ed: Edition):
+    hdr = ["PUBLISHED", "TENDER / RFP", "MARKET", "SIZE", "BID DUE"]
+    rows = [[Paragraph(f"<b>{h}</b>", S["cellb"]) for h in hdr]]
+    for _, r in rfp.iterrows():
+        due = pd.Timestamp(r["deadline"]).strftime("%d %b %Y") if pd.notna(r.get("deadline")) else "TBD"
+        rows.append([Paragraph(ed.stamp(r["published"], "%d %b · %H:%M"), S["cellr"]),
+                     Paragraph(f'<a href="{escape(r["link"])}">{clean(r["title"])[:160]}</a>', S["cell"]),
+                     Paragraph(clean(", ".join(r["countries"][:2])), S["cell"]),
+                     Paragraph(cap_text(r) or "-", S["cell"]), Paragraph(due, S["cell"])])
+    t = Table(rows, colWidths=[width * .13, width * .53, width * .13, width * .12, width * .09], repeatRows=1)
+    t.setStyle(TableStyle([
+        ("LINEABOVE", (0, 0), (-1, 0), 1.5, INKC), ("LINEBELOW", (0, 0), (-1, 0), .8, INKC),
+        ("LINEBELOW", (0, 1), (-1, -1), .3, RULE), ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3), ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+    ]))
+    return t
+
+
+def height_of(flowables, width):
+    return sum(f.wrap(width, 10_000)[1] + f.getSpaceBefore() + f.getSpaceAfter() for f in flowables)
+
+
+# ---------------------------------------------------------------- story selection
+def bucket_of(r) -> str:
+    if r["type"] in ("RFP / Tender", "Policy & Regulation", "Deals & Finance"):
+        return r["type"]
+    return next((s for s in ["Solar", "BESS", "Wind", "Data Center", "Grid"] if s in r["sectors"]), "Grid")
+
+
+def pick_lead(df: pd.DataFrame):
+    if df.empty:
+        return None
+    age = (pd.Timestamp.now(tz="UTC") - df["published"]).dt.total_seconds() / 3600
+    size = (df["capacity_mw"].fillna(0) + df["capacity_mwh"].fillna(0)).clip(upper=5000) / 500
+    score = size + df["type"].isin(["RFP / Tender", "Policy & Regulation"]) * 3 - age / 12
+    score += df["summary"].fillna("").str.len().clip(upper=300) / 150
+    return df.loc[score.idxmax()]
+
+
+class NeedSpace(Flowable):
+    """Zero-size marker: if less than `h` points remain in the frame, move on to the next frame."""
+
+    def __init__(self, h):
+        super().__init__()
+        self.h = h
+
+    def wrap(self, aw, ah):
+        return (0, 0) if ah >= self.h else (0, ah + 1)
+
+    def split(self, aw, ah):
+        return []
+
+    def draw(self):
+        pass
+
+
+class _EndMarker(Flowable):
+    """Zero-size flowable placed last; the doc template records where it landed."""
+
+    def wrap(self, *_):
+        return 0, 0
+
+    def draw(self):
+        pass
+
+
+class _Doc(BaseDocTemplate):
+    end_state = None
+
+    def afterFlowable(self, flowable):
+        if isinstance(flowable, _EndMarker):
+            f = self.frame
+            self.end_state = (self.page, f.id, f._y - f._y1)
+
+
+# ---------------------------------------------------------------- build
+def build_newspaper(df: pd.DataFrame, edition: str = "Global Edition", brand: str = "Sunstripe",
+                    kicker: str = "THE ENERGY DAILY", max_per_section: int = 1000, pool: pd.DataFrame = None,
+                    tz: str = "UTC", tender_rows: int = 10, role: str = None) -> bytes:
+    """df: the edition's stories. pool: extra recent stories used only to fill leftover space on the last page."""
+    df = df.sort_values("published", ascending=False).drop_duplicates("id")
+    ed = Edition(tz)
+    if pool is None or pool.empty:
+        pool = pd.DataFrame()
+    else:
+        pool = pool[~pool["id"].isin(df["id"])].drop_duplicates("id")
+        if "_global" not in pool:
+            pool = pool.assign(_global=False)
+        # same-market stories first (newest first), then the global wire
+        pool = pool.sort_values(["_global", "published"], ascending=[True, False])
+
+    # overflow beyond the per-section cap tops up the page first, then the external pool
+    kept, spill = [], []
+    counts = {}
+    for _, r in df.iterrows():
+        b = bucket_of(r)
+        counts[b] = counts.get(b, 0) + 1
+        (kept if counts[b] <= max_per_section else spill).append(r)
+    main = pd.DataFrame(kept)
+    filler = pd.concat([pd.DataFrame(spill), pool], ignore_index=True) if spill or not pool.empty else pd.DataFrame()
+
+    def render(n_fill: int):
+        buf = io.BytesIO()
+        pdf = _render(main, filler.head(n_fill) if n_fill else pd.DataFrame(), buf, ed, edition, brand, kicker,
+                      tender_rows if not role else min(tender_rows, 4), role)
+        return pdf, buf.getvalue()
+
+    doc, data = render(0)
+    if filler.empty or doc.end_state is None:
+        return data
+    pages0 = doc.end_state[0]
+    # largest number of filler stories that still fits on the same number of pages (binary search)
+    lo, hi, best = 1, min(len(filler), 120), data
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        d, b = render(mid)
+        if d.end_state and d.end_state[0] == pages0:
+            best, lo = b, mid + 1
         else:
-            map_center = [40.8, -90.5]
-            map_zoom = 4
+            hi = mid - 1
+    return best
 
-        parcel_map = folium.Map(
-            location=map_center,
-            zoom_start=map_zoom,
-            tiles=None,
-            control_scale=True,
-            prefer_canvas=True,
-        )
-        folium.TileLayer(
-            tiles="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-            attr="© OpenStreetMap contributors",
-            name="Street map",
-            show=True,
-        ).add_to(parcel_map)
-        folium.TileLayer(
-            tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-            attr="Esri World Imagery",
-            name="Satellite imagery",
-            show=False,
-        ).add_to(parcel_map)
-        # Nationwide parcel-outline tiles render at detailed map zoom levels. They
-        # display parcel geometry but do not expose private assessor attributes.
-        folium.TileLayer(
-            tiles=(
-                "https://tiles.arcgis.com/tiles/KzeiCaQsMoeCfoCq/arcgis/rest/services/"
-                "Regrid_Nationwide_Parcel_Boundaries_v1/MapServer/tile/{z}/{y}/{x}"
-            ),
-            attr="Parcel boundaries © Regrid; hosted by Esri",
-            name="US parcel boundaries",
-            overlay=True,
-            control=True,
-            show=True,
-            min_zoom=15,
-            max_zoom=17,
-        ).add_to(parcel_map)
-        MousePosition(
-            position="bottomleft",
-            separator=" | ",
-            prefix="Coordinates:",
-            num_digits=5,
-        ).add_to(parcel_map)
-        if has_selected_location:
-            folium.Marker(
-                [st.session_state.land_selected_lat, st.session_state.land_selected_lon],
-                tooltip="Selected site",
-                popup=st.session_state.land_selected_label or "Selected site",
-                icon=folium.Icon(color="red", icon="map-marker", prefix="fa"),
-            ).add_to(parcel_map)
-        folium.LayerControl(collapsed=True).add_to(parcel_map)
 
-        map_result = st_folium(
-            parcel_map,
-            width=None,
-            height=600,
-            key="sunstripe_land_parcel_map",
-            returned_objects=["last_clicked"],
-        )
-        st.caption(
-            "The nationwide parcel-outline layer becomes visible when zoomed in to "
-            "parcel scale (zoom 15–17). Click a location to select it and load available "
-            "property records below when the parcel-data connection is configured."
-        )
-
-        if map_result and map_result.get("last_clicked"):
-            click_lat = float(map_result["last_clicked"]["lat"])
-            click_lon = float(map_result["last_clicked"]["lng"])
-            click_key = f"{click_lat:.6f},{click_lon:.6f}"
-            if click_key != st.session_state.land_map_click_processed:
-                st.session_state.land_map_click_processed = click_key
-                st.session_state.land_selected_lat = click_lat
-                st.session_state.land_selected_lon = click_lon
-                st.session_state.land_selected_label = f"Selected map point: {click_lat:.6f}, {click_lon:.6f}"
-                st.session_state.land_lookup_result = None
-                st.session_state.land_lookup_key = None
-                st.rerun()
-
-        # A location is queried exactly once per selected coordinate when a key is available.
-        if (
-            parcel_api_key
-            and st.session_state.land_selected_lat is not None
-            and st.session_state.land_selected_lon is not None
-        ):
-            selected_lat = float(st.session_state.land_selected_lat)
-            selected_lon = float(st.session_state.land_selected_lon)
-            key_fingerprint = hashlib.sha256(parcel_api_key.encode("utf-8")).hexdigest()[:12]
-            selected_key = f"{selected_lat:.6f},{selected_lon:.6f}:{key_fingerprint}"
-            if selected_key != st.session_state.land_lookup_key:
-                with st.spinner("Looking up parcel and assessor records…"):
-                    try:
-                        result = lookup_parcel(selected_lat, selected_lon, parcel_api_key)
-                        st.session_state.land_lookup_result = {"ok": True, "data": result}
-                        st.session_state.land_lookup_key = selected_key
-                    except Exception as exc:
-                        st.session_state.land_lookup_result = {"ok": False, "error": str(exc)}
-                        st.session_state.land_lookup_key = selected_key
-
-        if st.session_state.land_selected_lat is not None:
-            st.markdown(
-                '<div class="section-title">Selected site</div>',
-                unsafe_allow_html=True,
-            )
-            selected_lat_for_context = float(st.session_state.land_selected_lat)
-            selected_lon_for_context = float(st.session_state.land_selected_lon)
-            st.caption(
-                f"{st.session_state.land_selected_label or 'Selected location'} · "
-                f"{selected_lat_for_context:.6f}, {selected_lon_for_context:.6f}"
-            )
-            try:
-                site_county, site_state, site_address = reverse_geocode(
-                    round(selected_lat_for_context, 5), round(selected_lon_for_context, 5)
-                )
-                site_context_cols = st.columns(3)
-                site_context_cols[0].metric(
-                    "County", site_county if site_county and site_county != "Unknown" else "Not available"
-                )
-                site_context_cols[1].metric(
-                    "State", site_state if site_state and site_state != "Unknown" else "Not available"
-                )
-                site_context_cols[2].metric("Coordinates", f"{selected_lat_for_context:.4f}, {selected_lon_for_context:.4f}")
-                if site_address:
-                    st.caption(f"Mapped location: {site_address}")
-            except Exception:
-                pass
-
-            lookup_result = st.session_state.land_lookup_result
-            if not parcel_api_key:
-                st.info("Add the parcel data access key above to retrieve the selected parcel's actual property records.")
-            elif lookup_result and not lookup_result.get("ok"):
-                st.error(lookup_result.get("error", "Parcel lookup failed."))
-            elif lookup_result and lookup_result.get("ok"):
-                payload = lookup_result.get("data")
-                if isinstance(payload, dict) and payload.get("_sunstripe_note"):
-                    st.info(payload["_sunstripe_note"])
-                # GraphQL returns parcel and assessor records as siblings. Combine them
-                # for display while retaining the original response in the JSON expander.
-                response_data = payload.get("data", {}) if isinstance(payload, dict) else {}
-                get_parcel = response_data.get("getParcel", {}) if isinstance(response_data, dict) else {}
-                parcel_record = get_parcel.get("parcel") if isinstance(get_parcel, dict) else None
-                tax_assessor_record = get_parcel.get("taxAssessor") if isinstance(get_parcel, dict) else None
-                if isinstance(parcel_record, dict) and isinstance(tax_assessor_record, dict):
-                    parcel_record = {**parcel_record, "taxAssessor": tax_assessor_record}
-                if not isinstance(parcel_record, dict) or not parcel_record:
-                    parcel_record = _land_find_parcel_record(payload)
-                if parcel_record:
-                    address_value = _land_get_field(
-                        parcel_record,
-                        ["address", "situsAddress", "propertyAddress", "siteAddress", "streetAddress"],
-                    )
-                    parcel_id = _land_get_field(
-                        parcel_record,
-                        ["parcelId", "parcel_id", "apn", "APN", "parcelNumber", "assessorParcelNumber", "parcelNumberFormatted"],
-                    )
-                    acreage = _land_get_field(
-                        parcel_record,
-                        ["acres", "acreage", "landAcres", "lotAcres", "landSizeAcres", "sizeAcres", "landSize"],
-                    )
-                    owner = _land_get_field(
-                        parcel_record,
-                        ["owner", "ownerName", "owner_name", "propertyOwner", "primaryOwner"],
-                    )
-                    sale_price = _land_get_field(
-                        parcel_record,
-                        ["lastSalePrice", "salePrice", "last_sale_price", "lastSaleAmount", "sale_amount"],
-                    )
-                    sale_date = _land_get_field(
-                        parcel_record,
-                        ["lastSaleDate", "saleDate", "last_sale_date", "recordedSaleDate"],
-                    )
-                    county = _land_get_field(parcel_record, ["county", "countyName"])
-                    state = _land_get_field(parcel_record, ["state", "stateName", "stateCode"])
-
-                    metric_cols = st.columns(3)
-                    metric_cols[0].metric("Property address", str(address_value or "Not reported"))
-                    metric_cols[1].metric("Parcel / APN", str(parcel_id or "Not reported"))
-                    metric_cols[2].metric("Land area", str(acreage or "Not reported"))
-
-                    detail_rows = []
-                    preferred = [
-                        ("Owner", owner),
-                        ("County", county),
-                        ("State", state),
-                        ("Last sale date", sale_date),
-                        ("Last sale price", sale_price),
-                    ]
-                    for label, value in preferred:
-                        if value is not None and str(value).strip():
-                            detail_rows.append({"Property field": label, "Available record": value})
-
-                    flat_fields = _land_flatten_fields(parcel_record)
-                    preferred_alias_norms = {
-                        "owner", "county", "state", "lastsaledate", "saleprice",
-                        "lastsaleprice", "address", "situsaddress", "parcelid", "apn",
-                        "acres", "acreage", "landsize", "landsizeacres",
-                    }
-                    for field, value in flat_fields.items():
-                        normalized_field = re.sub(r"[^a-z0-9]", "", field.lower())
-                        if normalized_field not in preferred_alias_norms:
-                            detail_rows.append({"Property field": field, "Available record": value})
-
-                    if county or state:
-                        st.caption("Jurisdiction: " + ", ".join(str(v) for v in [county, state] if v))
-                    if detail_rows:
-                        st.dataframe(
-                            pd.DataFrame(detail_rows),
-                            use_container_width=True,
-                            hide_index=True,
-                        )
-                    else:
-                        st.info("A parcel record was returned, but it did not include additional displayable fields.")
-                    with st.expander("View complete parcel record"):
-                        st.json(payload)
+def _render(df, filler, buf, ed, edition, brand, kicker, tender_rows, role=None):
+    today = datetime.now(timezone.utc).astimezone(ed.tz)
+    full_w = W - 2 * M
+    # ---- per-story perspective (impact, actions, stages) for the chosen stakeholder
+    VIEWS, ALLV = {}, {}
+    if role:
+        for frame_ in (df, filler):
+            for _, r in (frame_.iterrows() if not frame_.empty else []):
+                item = {"title": r["title"], "summary": r.get("summary", ""), "type": r["type"], "sectors": r["sectors"]}
+                if role == "all":
+                    ap = all_perspectives(item)
+                    ALLV[r["id"]] = ap
+                    best = max(ap.values(), key=lambda x: SEV_ORDER[x[1]])
+                    VIEWS[r["id"]] = (ap["developer"][0], best[1])
                 else:
-                    st.warning(
-                        "No parcel record was returned for this point. Move the marker to the parcel interior or try a nearby coordinate."
-                    )
-                    with st.expander("View lookup response"):
-                        st.json(payload)
+                    v = perspective(item, role)
+                    VIEWS[r["id"]] = (v, severity_of(v))
 
-        st.caption(
-            "Property data is sourced from assessor/recorder records where available. "
-            "Coverage and field availability vary by jurisdiction; missing fields are not inferred."
-        )
+    def take_for(r, width=COL_W):
+        if not role or r["id"] not in VIEWS:
+            return None
+        v, sev = VIEWS[r["id"]]
+        if not any(x[3] for x in v) and sev == "Low" and r["type"] != "RFP / Tender":
+            return None
+        if role == "all":
+            return take_box_all(ALLV[r["id"]], width)
+        return take_box(v, sev, role, width)
+    rfp = df[df["type"] == "RFP / Tender"] if not df.empty else df
+    stats = [
+        ("STORIES", f"{len(df) + len(filler):,}"),
+        ("RFPs & TENDERS", f"{len(rfp):,}"),
+        ("TENDERED", f"{rfp['capacity_mw'].sum() / 1000:,.1f} GW" if not rfp.empty else "0 GW"),
+        ("STORAGE", f"{rfp['capacity_mwh'].sum() / 1000:,.1f} GWh" if not rfp.empty else "0 GWh"),
+        ("POLICY MOVES", f"{int((df['type'] == 'Policy & Regulation').sum()) if not df.empty else 0}"),
+        ("MARKETS", f"{len({c for v in df['countries'] for c in v if c != 'Global'}) if not df.empty else 0}"),
+    ]
+    if stats[-1][1] in ("0", "1") and not df.empty:      # single-country edition: show source breadth instead
+        stats[-1] = ("SOURCES", f"{df['publisher'].nunique()}")
+    sector_counts = {lab: (sum(1 for v in df["sectors"] if key in v) if not df.empty else 0) for key, lab in
+                     [("Solar", "Solar"), ("BESS", "Storage"), ("Wind", "Wind"), ("Data Center", "Data centres")]}
+    latest = df["published"].max() if not df.empty else None
+
+    # ---- front-page top block: executive brief + lead story + tender table, sized to content
+    lead = pick_lead(df)
+    top = []
+    active = {}
+    if role and not df.empty:
+        for _, r in df.iterrows():
+            for name, g, stg, pb in VIEWS[r["id"]][0]:
+                if pb:
+                    a = active.setdefault(pb["id"], {"pb": pb, "n": 0, "g": g, "items": []})
+                    a["n"] += 1
+                    a["items"].append(r)
+        sev_n = {k: sum(1 for i in df["id"] if VIEWS[i][1] == k) for k in ("High", "Medium", "Low")}
+        ranked = df.assign(_s=df["id"].map(lambda i: SEV_ORDER[VIEWS[i][1]]),
+                           _r=df["id"].map(lambda i: any(x[3] for x in VIEWS[i][0])))
+        ranked = ranked.sort_values(["_r", "_s", "published"], ascending=[False, False, False]).head(5)
+        col1 = [Paragraph("TOP DEVELOPMENTS", S["exh"])]
+        for i, (_, r) in enumerate(ranked.iterrows(), 1):
+            col1.append(Paragraph(f'<b>{i}.</b> <a href="{escape(r["link"])}"><b>{clean(r["title"])}</b></a> '
+                                  f'<font size="6.8" color="#555555">{ed.stamp(r["published"], "%d %b · %H:%M")} &middot; '
+                                  f'{clean(str(r["publisher"])).upper()} &middot; {VIEWS[r["id"]][1].upper()}</font>', S["exi"]))
+        rl = "All perspectives" if role == "all" else ROLES[role][0]
+        col2 = [Paragraph(f"WHAT IT MEANS FOR {clean(rl).upper()}", S["exh"]),
+                Paragraph(f"<b>{sev_n['High']}</b> high-impact &middot; <b>{sev_n['Medium']}</b> medium &middot; "
+                          f"<b>{sev_n['Low']}</b> low-impact items in this edition.", S["exi"])]
+        if role == "all":
+            col2 = [Paragraph("WHAT IT MEANS FOR EACH STAKEHOLDER", S["exh"])]
+            for role_ in ROLES:
+                hi = sum(1 for i in df["id"] if ALLV[i][role_][1] == "High")
+                me = sum(1 for i in df["id"] if ALLV[i][role_][1] == "Medium")
+                top_i = next((i for i in ranked["id"] if ALLV[i][role_][1] != "Low"), None)
+                act = (next((a for v in ALLV[top_i][role_][0] for a in v[1]["actions"] if a and a != "-"), "")
+                       if top_i else "No material items")
+                col2.append(Paragraph(f"<b>{ROLE_SHORT[role_]}</b> <font size='7' color='#A50E0E'>{hi}H &middot; {me}M</font> "
+                                      f"&mdash; {clean(act)}", ParagraphStyle("ex2", parent=S["exi"], fontSize=8.6, leading=10.4, spaceAfter=2)))
+        else:
+            for k, a in sorted(active.items(), key=lambda kv: -kv[1]["n"])[:4]:
+                col2.append(Paragraph(f"&bull; <b>{clean(a['pb']['short'])}</b> ({a['n']}): {clean(a['g']['impact'])}", S["exi"]))
+        if not active and role != "all":
+            col2.append(Paragraph("No rule-driven items in this edition; see the stories and tenders below for opportunities.", S["exi"]))
+        techs = ["Solar", "BESS", "Wind", "Data Center", "Grid"]
+        chart = bar_chart("Stories by technology", techs, [int(df["sectors"].apply(lambda v, t=t: t in v).sum()) for t in techs],
+                          full_w * .24, 46 * mm)
+        brief = Table([[col1, col2, chart]], colWidths=[full_w * .42, full_w * .34, full_w * .24])
+        brief.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("BOX", (0, 0), (-1, -1), .8, INKC),
+                                   ("LINEBEFORE", (1, 0), (-1, -1), .4, RULE), ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFF6EE")),
+                                   ("LEFTPADDING", (0, 0), (-1, -1), 7), ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                                   ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+        top += [section_bar(f"EXECUTIVE BRIEF  |  {clean(rl).upper()}" + ("" if role == "all" else " PERSPECTIVE"), full_w),
+                Spacer(1, 3), brief, Spacer(1, 8)]
+    rest = df
+    if lead is not None:
+        rest = df[df["id"] != lead["id"]]
+        top.append(Paragraph(f"LEAD STORY &middot; {ed.stamp(lead['published'])}", S["by"]))
+        top.append(Paragraph(f'<a href="{escape(lead["link"])}">{clean(lead["title"])}</a>',
+                             S["lead"] if not role else ParagraphStyle("lead2", parent=S["lead"], fontSize=30, leading=32)))
+        if clean(lead.get("summary", "")):
+            top.append(Paragraph(clean(lead["summary"]), S["deck"]))
+        cap = cap_text(lead)
+        top.append(Paragraph(f"{clean(str(lead['publisher'])).upper()} &middot; "
+                             f"{clean(', '.join(lead['countries'][:3])).upper()}{' &middot; ' + cap if cap else ''}", S["by"]))
+    tenders = rest[rest["type"] == "RFP / Tender"].head(tender_rows) if not rest.empty else rest
+    if not tenders.empty:
+        rest = rest[~rest["id"].isin(tenders["id"])]
+        top += [Spacer(1, 4), section_bar(f"TENDER WATCH  |  {len(tenders)} LATEST RFPs, AUCTIONS & BIDS", full_w), Spacer(1, 3),
+                tender_table(tenders, full_w, ed)]
+    body_top_limit = H - M - MAST_H
+    top_h = min(height_of(top, full_w) + 12, body_top_limit - 125 * mm)
+    body_top = body_top_limit - top_h
+    top = [KeepInFrame(full_w, top_h - 6, top, mode="shrink")] if top else top
+
+    def paper_bg(c):
+        c.setFillColor(PAPER)
+        c.rect(0, 0, W, H, stroke=0, fill=1)
+
+    def col_rules(c, ytop):
+        c.setStrokeColor(RULE)
+        c.setLineWidth(.4)
+        for i in range(1, NCOLS):
+            x = M + i * COL_W + (i - .5) * GUTTER
+            c.line(x, M + FOOT, x, ytop - 2 * mm)
+
+    def footer(c, doc):
+        c.setStrokeColor(INKC)
+        c.setLineWidth(.6)
+        c.line(M, M + 5 * mm, W - M, M + 5 * mm)
+        c.setFont("Helvetica", 7)
+        c.setFillColor(GREY)
+        c.drawString(M, M + 1.5 * mm, f"{brand} {kicker.title()}  |  Compiled automatically from public sources; "
+                                      f"times shown in {ed.tzl}; headlines link to the original publishers.")
+        c.drawRightString(W - M, M + 1.5 * mm, f"PAGE {doc.page}")
+
+    def front(c, doc):
+        c.saveState()
+        paper_bg(c)
+        topy = H - M
+        c.setStrokeColor(INKC)
+        c.setLineWidth(.8)
+        c.rect(M, topy - 34 * mm, 58 * mm, 30 * mm, stroke=1, fill=0)
+        c.setFont("Helvetica-Bold", 8)
+        c.setFillColor(REDC)
+        c.drawString(M + 4 * mm, topy - 9 * mm, "IN THIS EDITION")
+        c.setFillColor(INKC)
+        c.setFont("Times-Roman", 9)
+        for i, (k, v) in enumerate(sector_counts.items()):
+            c.drawString(M + 4 * mm, topy - (14 + i * 4.6) * mm, k)
+            c.drawRightString(M + 54 * mm, topy - (14 + i * 4.6) * mm, f"{v} stories")
+        c.rect(W - M - 58 * mm, topy - 34 * mm, 58 * mm, 30 * mm, stroke=1, fill=0)
+        c.setFont("Helvetica-Bold", 8)
+        c.setFillColor(REDC)
+        c.drawString(W - M - 54 * mm, topy - 9 * mm, "NEWS UP TO")
+        c.setFillColor(INKC)
+        c.setFont("Times-Bold", 15)
+        if latest is not None:
+            lt = pd.Timestamp(latest).tz_convert(ed.tz)
+            c.drawString(W - M - 54 * mm, topy - 17 * mm, f"{lt:%H:%M} {ed.tzl}")
+            c.setFont("Times-Roman", 10)
+            c.drawString(W - M - 54 * mm, topy - 23 * mm, f"{lt:%A, %d %B %Y}")
+        c.setFont("Times-Roman", 8)
+        c.drawString(W - M - 54 * mm, topy - 29.5 * mm, f"Printed {today:%d %b %Y, %H:%M} {ed.tzl}")
+        c.setFont("Times-Bold", 74)
+        c.drawCentredString(W / 2, topy - 24 * mm, brand)
+        c.setFont("Helvetica-Bold", 11)
+        c.drawCentredString(W / 2, topy - 32 * mm, "   ".join(" ".join(w) for w in kicker.upper().split()))
+        y = topy - 41 * mm
+        c.setLineWidth(2.2)
+        c.line(M, y, W - M, y)
+        c.setLineWidth(.6)
+        c.line(M, y - 1.6 * mm, W - M, y - 1.6 * mm)
+        c.setFont("Helvetica-Bold", 8)
+        c.drawString(M, y - 6 * mm, f"VOL. 1  |  {today:%A, %d %B %Y}".upper())
+        c.drawCentredString(W / 2, y - 6 * mm, clean(edition).replace("&amp;", "&").upper()[:90])
+        c.drawRightString(W - M, y - 6 * mm, "SOLAR  |  STORAGE  |  WIND  |  DATA CENTRES")
+        c.line(M, y - 8.5 * mm, W - M, y - 8.5 * mm)
+        sy = y - 24 * mm
+        cw = (W - 2 * M) / len(stats)
+        for i, (k, v) in enumerate(stats):
+            x = M + i * cw
+            if i:
+                c.setStrokeColor(RULE)
+                c.line(x, sy + 1 * mm, x, sy + 13 * mm)
+            c.setFillColor(GREY)
+            c.setFont("Helvetica-Bold", 7)
+            c.drawCentredString(x + cw / 2, sy + 10 * mm, k)
+            c.setFillColor(REDC if i == 1 else INKC)
+            c.setFont("Times-Bold", 20)
+            c.drawCentredString(x + cw / 2, sy + 2.5 * mm, v)
+        c.setStrokeColor(INKC)
+        c.setLineWidth(1.2)
+        c.line(M, sy - 2 * mm, W - M, sy - 2 * mm)
+        c.line(M, body_top - 1 * mm, W - M, body_top - 1 * mm)
+        col_rules(c, body_top - 2 * mm)
+        footer(c, doc)
+        c.restoreState()
+
+    def inner(c, doc):
+        c.saveState()
+        paper_bg(c)
+        c.setFillColor(INKC)
+        c.setFont("Times-Bold", 16)
+        c.drawString(M, H - M - 5 * mm, brand)
+        c.setFont("Helvetica-Bold", 7.5)
+        c.drawCentredString(W / 2, H - M - 4.5 * mm, f"{kicker.upper()}  |  {clean(edition).replace('&amp;', '&').upper()[:70]}")
+        c.drawRightString(W - M, H - M - 4.5 * mm, f"{today:%A, %d %B %Y}".upper())
+        c.setLineWidth(2)
+        c.line(M, H - M - 8 * mm, W - M, H - M - 8 * mm)
+        col_rules(c, H - M - 12 * mm)
+        footer(c, doc)
+        c.restoreState()
+
+    top_frame = Frame(M, body_top, full_w, top_h, id="top", leftPadding=0, rightPadding=0, topPadding=2, bottomPadding=2)
+    col_h_min = body_top - M - FOOT - 3 * mm - 6          # shortest column (front page), minus frame padding
+    front_cols = [Frame(M + i * (COL_W + GUTTER), M + FOOT, COL_W, body_top - M - FOOT - 3 * mm, id=f"f{i}",
+                        leftPadding=0, rightPadding=0, topPadding=4, bottomPadding=0) for i in range(NCOLS)]
+    inner_cols = [Frame(M + i * (COL_W + GUTTER), M + FOOT, COL_W, H - 2 * M - FOOT - 12 * mm, id=f"i{i}",
+                        leftPadding=0, rightPadding=0, topPadding=6, bottomPadding=0) for i in range(NCOLS)]
+    doc = _Doc(buf, pagesize=A3, leftMargin=M, rightMargin=M, topMargin=M, bottomMargin=M,
+               title=f"{brand} {kicker.title()} - {today:%d %b %Y}", author=brand)
+    def annex_page(c, doc):
+        c.saveState()
+        paper_bg(c)
+        c.setFillColor(INKC)
+        c.setFont("Times-Bold", 16)
+        c.drawString(M, H - M - 5 * mm, brand)
+        c.setFont("Helvetica-Bold", 7.5)
+        c.drawCentredString(W / 2, H - M - 4.5 * mm, "INTELLIGENCE ANNEX  |  " + clean(edition).replace("&amp;", "&").upper()[:70])
+        c.drawRightString(W - M, H - M - 4.5 * mm, f"{today:%A, %d %B %Y}".upper())
+        c.setLineWidth(2)
+        c.line(M, H - M - 8 * mm, W - M, H - M - 8 * mm)
+        footer(c, doc)
+        c.restoreState()
+
+    full_frame = Frame(M, M + FOOT, full_w, H - 2 * M - FOOT - 12 * mm, id="full", leftPadding=0, rightPadding=0,
+                       topPadding=6, bottomPadding=0)
+    doc.addPageTemplates([PageTemplate("front", [top_frame] + front_cols, onPage=front),
+                          PageTemplate("inner", inner_cols, onPage=inner),
+                          PageTemplate("annex", [full_frame], onPage=annex_page)])
+
+    def story_unit(head, r, size):
+        """A story and its actions as one block: never split, never separated; starts a new column if it doesn't fit."""
+        take = take_for(r)
+        block = head + story_block(r, ed, size, take=take) + [rule(.3, RULE, 2)]
+        bh = height_of(block, COL_W)
+        if bh > col_h_min:                       # too tall for a column: drop the summary first
+            block = head + story_block(r, ed, size, with_summary=False, take=take_for(r)) + [rule(.3, RULE, 2)]
+            bh = height_of(block, COL_W)
+        return [NeedSpace(min(bh, col_h_min)), KeepInFrame(COL_W, col_h_min, block, mode="shrink")]
+
+    flow = list(top) + [FrameBreak(), NextPageTemplate("inner")]
+    buckets = {k: [] for k, _ in SECTIONS}
+    for _, r in rest.iterrows():
+        buckets[bucket_of(r)].append(r)
+    for key, title in SECTIONS:
+        for i, r in enumerate(buckets[key]):
+            head = ([section_bar(title), Spacer(1, 5)] if i == 0 else [])
+            flow += story_unit(head, r, "h1" if i == 0 else "h2")
+        if buckets[key]:
+            flow.append(Spacer(1, 6))
+    if not filler.empty:
+        if "_global" not in filler:
+            filler = filler.assign(_global=False)
+        filler = filler.assign(_global=filler["_global"].fillna(False).astype(bool))
+        for title, part in [("MORE FROM THE WIRE", filler[~filler["_global"]]), ("GLOBAL WIRE", filler[filler["_global"]])]:
+            for i, (_, r) in enumerate(part.iterrows()):
+                head = ([section_bar(title), Spacer(1, 5)] if i == 0 else [])
+                flow += story_unit(head, r, "h3")
+    if df.empty and filler.empty:
+        flow.append(Paragraph("No stories in this edition's window. Widen the period and print again.", S["h2"]))
+    if role:
+        flow += _annex(df, filler, ed, edition, role, VIEWS, full_w, ALLV)
+    flow.append(_EndMarker())
+    doc.build(flow)
+    return doc
 
 
-# ============================================================
-# FOOTER
-# ============================================================
+def _annex(df, filler, ed, edition, role, VIEWS, full_w, ALLV=None):
+    """Full-width intelligence pages: snapshot charts, regulatory radar, design-stage matrix, action register,
+    tender pipeline, sources & method."""
+    rl = "All perspectives" if role == "all" else ROLES[role][0]
+    allx = pd.concat([df, filler], ignore_index=True) if not filler.empty else df
+    out = [NextPageTemplate("annex"), PageBreak(),
+           Paragraph("Intelligence annex", S["ah1"]),
+           Paragraph(f"PERSPECTIVE: {clean(rl).upper()} &middot; {clean(edition).upper()} &middot; "
+                     f"{len(allx)} STORIES ANALYSED", S["ahs"])]
+    # 1. snapshot charts
+    techs = ["Solar", "BESS", "Wind", "Data Center", "Grid", "Hydrogen"]
+    tv = [int(allx["sectors"].apply(lambda v, t=t: t in v).sum()) for t in techs] if not allx.empty else []
+    mk = (pd.Series([c for v in allx["countries"] for c in v if c != "Global"]).value_counts().head(8)
+          if not allx.empty else pd.Series(dtype=int))
+    days = []
+    if not allx.empty:
+        end = pd.Timestamp.now(tz="UTC").normalize()
+        for d in range(6, -1, -1):
+            d0 = end - pd.Timedelta(days=d)
+            days.append((d0.strftime("%a %d"), int(((allx["published"] >= d0) & (allx["published"] < d0 + pd.Timedelta(days=1))).sum())))
+    cw = full_w / 3
+    charts = Table([[bar_chart("Stories by technology", techs, tv, cw - 8, 62 * mm),
+                     bar_chart("Top markets", list(mk.index), [int(x) for x in mk.values], cw - 8, 62 * mm, color=INKC),
+                     bar_chart("Stories per day (last 7 days)", [d[0] for d in days], [d[1] for d in days], cw - 8, 62 * mm,
+                               horizontal=False, color=colors.HexColor("#C2410C"))]], colWidths=[cw] * 3)
+    charts.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEBEFORE", (1, 0), (-1, -1), .4, RULE)]))
+    out += [section_bar("MARKET SNAPSHOT", full_w), Spacer(1, 6), charts, Spacer(1, 10)]
 
-st.divider()
+    # 1b. procurement archetypes present in this edition's tenders
+    tend_all = allx[allx["type"] == "RFP / Tender"] if not allx.empty else allx
+    arche = {}
+    for _, r in tend_all.iterrows():
+        for t in match_rfps(r["title"], r.get("summary", "") or ""):
+            arche.setdefault(t["id"], {"t": t, "n": 0})["n"] += 1
+    arche_sorted = sorted(arche.values(), key=lambda a: -a["n"])
+    small = ParagraphStyle("hm", parent=S["tcell"], fontSize=7.2, leading=8.6)
 
-st.markdown("""
-<div class="footer">
-SUNSTRIPE LOCATION INTELLIGENCE · SOLAR / STORAGE / WIND
-</div>
-""", unsafe_allow_html=True)
+    if role == "all":
+        # stakeholder heat map: procurement types + rules x stakeholders
+        rules = {}
+        for _, r in allx.iterrows():
+            for name, g, stg, pb in VIEWS.get(r["id"], ([], "Low"))[0]:
+                if pb:
+                    rules.setdefault(pb["id"], {"pb": pb, "n": 0})["n"] += 1
+        hdr = [hp("PROCUREMENT / RULE")] + [hp(ROLE_SHORT[k].upper()) for k in ROLES]
+        rows, styles = [hdr], []
+        entries = [("RFP", a["t"]["short"], f"{a['n']} tenders", a["t"]["roles"], True) for a in arche_sorted] + \
+                  [("RULE", a["pb"]["short"], f"{a['n']} items", a["pb"]["roles"], False)
+                   for a in sorted(rules.values(), key=lambda a: -a["n"])]
+        for ri, (kind, name, cnt, roles, is_rfp) in enumerate(entries, 1):
+            row = [Paragraph(f"<font color='#A50E0E'><b>{kind}</b></font> <b>{clean(name)}</b><br/>"
+                             f"<font size='6.5' color='#555555'>{cnt}</font>", S["tcell"])]
+            for ci, role_ in enumerate(ROLES, 1):
+                g = roles[role_]
+                first = (next((x for ph in PHASES for x in g["phases"][ph]), "Monitor") if is_rfp
+                         else next((x for x in g["actions"] if x and x != "-"), "Monitor"))
+                row.append(Paragraph(f"<b>{g['severity'].upper()}</b><br/>{clean(first)}", small))
+                col = {"High": "#F7C9C0", "Medium": "#FBE3B8", "Low": "#F3E6DC"}[g["severity"]]
+                styles.append(("BACKGROUND", (ci, ri), (ci, ri), colors.HexColor(col)))
+            rows.append(row)
+        if len(rows) > 1:
+            t = grid_table(rows, [full_w * .14] + [full_w * .1075] * 8)
+            t.setStyle(TableStyle(styles))
+            out += [section_bar("STAKEHOLDER HEAT MAP  |  WHAT EVERY PROCUREMENT AND RULE MEANS FOR EACH STAKEHOLDER", full_w),
+                    Spacer(1, 4), t, Spacer(1, 10)]
+
+    # RFP lifecycle: who does what at each phase
+    for a in arche_sorted:
+        t = a["t"]
+        hdr = [hp("STAKEHOLDER")] + [hp(ph.upper()) for ph in PHASES]
+        rows = [hdr]
+        for role_ in (ROLES if role == "all" else [role]):
+            g = t["roles"][role_]
+            first_cell = [Paragraph(f"<b>{clean(ROLES[role_][0])}</b> <font color='#A50E0E' size='7'>{g['severity'].upper()}</font>", S["tcell"]),
+                          Paragraph(clean(g["means"]), S["tcells"])]
+            if g["deliver"]:
+                first_cell.append(Paragraph("<b>Deliver:</b> " + clean(" · ".join(g["deliver"])), S["tcells"]))
+            if g["watch"]:
+                first_cell.append(Paragraph("<font color='#A50E0E'><b>Watch:</b> " + clean(" · ".join(g["watch"])) + "</font>", S["tcells"]))
+            rows.append([first_cell] + [[Paragraph(clean(x), small, bulletText="\u2022") for x in g["phases"][ph]] or Paragraph("&mdash;", S["tcells"])
+                                        for ph in PHASES])
+        out += [section_bar(f"RFP LIFECYCLE  |  {clean(t['name']).upper()}  |  {a['n']} TENDER{'S' if a['n'] != 1 else ''}", full_w),
+                Spacer(1, 3), Paragraph(clean(t["what"]), S["small"]), Spacer(1, 3),
+                grid_table(rows, [full_w * .22] + [full_w * .156] * 5), Spacer(1, 10)]
+
+    # 2. regulatory radar
+    active = {}
+    for _, r in allx.iterrows():
+        for name, g, stg, pb in VIEWS.get(r["id"], ([], "Low"))[0]:
+            if pb:
+                a = active.setdefault(pb["id"], {"pb": pb, "n": 0, "g": g, "latest": r["published"]})
+                a["n"] += 1
+                a["latest"] = max(a["latest"], r["published"])
+    rows = [[hp("RULE / SIGNAL"), hp("ITEMS"), hp("IMPACT"), hp(f"WHAT IT MEANS FOR {clean(rl).upper()}"), hp("RECOMMENDED ACTIONS")]]
+    if role == "all":
+        active = {}            # the heat map above already covers rules for every stakeholder
+    for k, a in sorted(active.items(), key=lambda kv: (-SEV_ORDER[kv[1]["g"]["severity"]], -kv[1]["n"])):
+        pb, g = a["pb"], a["g"]
+        rows.append([[Paragraph(clean(pb["name"]), S["tcellb"]), Paragraph(clean(pb["bodies"]) + " &middot; " + clean(pb["jurisdiction"]), S["tcells"]),
+                      Paragraph(clean(pb["what"]), S["tcells"])],
+                     Paragraph(f"{a['n']}<br/><font size='6.5' color='#555555'>latest {ed.stamp(a['latest'], '%d %b')}</font>", S["tcell"]),
+                     Paragraph(f"<b>{g['severity'].upper()}</b>", ParagraphStyle("sv", parent=S["tcell"],
+                               textColor=REDC if g["severity"] == "High" else (colors.HexColor("#B45309") if g["severity"] == "Medium" else GREY))),
+                     Paragraph(clean(g["impact"]), S["tcell"]),
+                     [Paragraph(clean(x), S["tcell"], bulletText="\u2022") for x in g["actions"] if x != "-"]])
+    if role != "all":
+        out.append(section_bar(f"REGULATORY RADAR  |  {len(active)} RULES & SIGNALS IN THIS EDITION", full_w))
+        out.append(Spacer(1, 4))
+        if len(rows) > 1:
+            out.append(grid_table(rows, [full_w * .26, full_w * .07, full_w * .07, full_w * .27, full_w * .33]))
+        else:
+            out.append(Paragraph("No rule-driven items in this edition.", S["small"]))
+        out.append(Spacer(1, 10))
+
+    # 3. design-stage matrix (engineering)
+    if role == "engineering" and active:
+        rows = [[hp("RULE / SIGNAL")] + [hp(st_.upper()) for st_ in STAGES]]
+        for k, a in sorted(active.items(), key=lambda kv: -kv[1]["n"]):
+            pb = a["pb"]
+            rows.append([Paragraph(f"<b>{clean(pb['short'])}</b><br/><font size='6.5' color='#555555'>{a['n']} items</font>", S["tcell"])]
+                        + [[Paragraph(clean(x), S["tcell"], bulletText="\u2022") for x in pb["stages"].get(st_, [])] or Paragraph("&mdash;", S["tcells"])
+                           for st_ in STAGES])
+        out += [section_bar("DESIGN-STAGE ACTION MATRIX  |  10% CONCEPT TO ISSUED FOR CONSTRUCTION", full_w), Spacer(1, 4),
+                grid_table(rows, [full_w * .16] + [full_w * .168] * 5), Spacer(1, 10)]
+
+    # 4. action register: one row per unique action, with the items that triggered it
+    reg = {}
+    for _, r in allx.iterrows():
+        per_role = ALLV[r["id"]].items() if role == "all" else [(role, VIEWS.get(r["id"], ([], "Low")))]
+        for role_, (v, sev) in per_role:
+          if not any(x[3] for x in v) and sev == "Low" and r["type"] != "RFP / Tender":
+            continue
+          for name, g, stg, pb in v:
+            for act in g["actions"][:4]:
+                if not act or act == "-":
+                    continue
+                key = (ROLE_SHORT[role_], g["rfp"]["short"] if "rfp" in g else (pb["short"] if pb else name), act)
+                e = reg.setdefault(key, {"sev": g["severity"], "n": 0, "latest": r, "stages": []})
+                e["n"] += 1
+                if r["published"] > e["latest"]["published"]:
+                    e["latest"] = r
+                if role_ == "engineering" and pb:
+                    e["stages"] = [st_.split()[0] for st_ in STAGES if pb["stages"].get(st_)]
+    items = sorted(reg.items(), key=lambda kv: (-SEV_ORDER[kv[1]["sev"]], -kv[1]["n"]))
+    hdr = [hp("#"), hp("STAKEHOLDER"), hp("ACTION"), hp("RULE / RFP TYPE"), hp("IMPACT"), hp("TRIGGERED BY")]
+    widths = [.03, .08, .32, .12, .06, .27]
+    if role == "engineering":
+        hdr.append(hp("STAGES"))
+        widths.append(.06)
+    hdr += [hp("OWNER"), hp("DUE")]
+    widths += [.06, .06] if role == "engineering" else [.06, .06]
+    rows = [hdr]
+    for i, ((who, rule_, act), e) in enumerate(items[:80 if role == "all" else 60], 1):
+        lr = e["latest"]
+        trig = (f'{e["n"]} item{"s" if e["n"] != 1 else ""} &middot; latest: <a href="{escape(lr["link"])}">'
+                f'{clean(lr["title"])[:90]}</a> <font size="6.5" color="#555555">({ed.stamp(lr["published"], "%d %b %H:%M")})</font>')
+        row = [Paragraph(str(i), S["tcell"]), Paragraph(clean(who), S["tcell"]), Paragraph(f"<b>{clean(act)}</b>", S["tcell"]),
+               Paragraph(clean(rule_), S["tcell"]),
+               Paragraph(e["sev"], S["tcell"]), Paragraph(trig, S["tcell"])]
+        if role == "engineering":
+            row.append(Paragraph(" ".join(e["stages"]) or "&mdash;", S["tcells"]))
+        row += [Paragraph("", S["tcell"]), Paragraph("", S["tcell"])]
+        rows.append(row)
+    tw = sum(widths)
+    out += [section_bar(f"ACTION REGISTER  |  {min(len(items), 80 if role == 'all' else 60)} ACTIONS FOR {clean(rl).upper()}, HIGHEST IMPACT FIRST", full_w),
+            Spacer(1, 4)]
+    out.append(grid_table(rows, [full_w * w / tw for w in widths]) if len(rows) > 1
+               else Paragraph("No actions in this edition.", S["small"]))
+    out.append(Spacer(1, 10))
+
+    # 5. tender pipeline (complete)
+    tend = allx[allx["type"] == "RFP / Tender"] if not allx.empty else allx
+    if not tend.empty:
+        out += [section_bar(f"TENDER PIPELINE  |  ALL {len(tend)} RFPs, AUCTIONS & BIDS IN THIS EDITION", full_w), Spacer(1, 4),
+                tender_table(tend.sort_values("published", ascending=False), full_w, ed), Spacer(1, 10)]
+
+    # 6. sources & method
+    pubs = allx["publisher"].value_counts() if not allx.empty else pd.Series(dtype=int)
+    src = ", ".join(f"{clean(str(k))} ({v})" for k, v in pubs.items())
+    out += [section_bar("SOURCES & METHOD", full_w), Spacer(1, 4),
+            Paragraph(f"<b>Sources in this edition:</b> {src or 'none'}.", S["small"]),
+            Paragraph("Stories are collected automatically from trade media, regulator and tender feeds, de-duplicated, and tagged "
+                      "by technology, market, project size and bid deadline. Perspective guidance comes from Sunstripe Intel playbooks "
+                      "written from standard industry practice; statements of rules are summaries for orientation, not legal advice. "
+                      "Confirm requirements against the source order, standard or notification before acting.", S["small"])]
+    return out
+
+# ======================================================================
+# ui/style.py
+# ======================================================================
+# Sunstripe Intel design system: warm off-white canvas, white cards, ink text, one Sunstripe-red accent.
+
+BRAND = "Sunstripe"
+BRAND_SUFFIX = "Intel"
+
+INK = "#141414"
+TEXT = "#1F2328"
+MUTED = "#6B6F76"
+LINE = "#E8E6E1"
+RED = "#E5372B"
+DARK_RED = "#B8241B"
+ORANGE = "#FF7A2F"
+CANVAS = "#F7F6F3"
+INDIGO = RED  # legacy alias
+
+SECTOR_COLORS = {
+    "Solar": "#F59E0B",
+    "BESS": "#E5372B",
+    "Wind": "#2563EB",
+    "Data Center": "#7C3AED",
+    "Grid": "#64748B",
+    "Hydrogen": "#14B8A6",
+    "General": "#A8A29E",
+}
+TYPE_COLORS = {
+    "RFP / Tender": "#E5372B",
+    "Policy & Regulation": "#141414",
+    "Deals & Finance": "#15803D",
+    "Projects": "#2563EB",
+    "News": "#78716C",
+}
+
+FONT_STACK = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+DISPLAY_STACK = "'Inter Tight', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+
+SECTOR_ICONS = {
+    "Solar": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg>',
+    "BESS": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="7" width="17" height="10" rx="2"/><path d="M21.5 10.5v3M11.5 9l-2.5 3.5h3.5L10 16"/></svg>',
+    "Wind": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="1.4"/><path d="M12 7.6V2.5M13.2 9.7l4.4 2.6M10.8 9.7l-4.4 2.6M12 10.5 11 22h2l-1-11.5"/></svg>',
+    "Data Center": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.5" y="3" width="17" height="5" rx="1.5"/><rect x="3.5" y="9.5" width="17" height="5" rx="1.5"/><rect x="3.5" y="16" width="17" height="5" rx="1.5"/></svg>',
+    "Grid": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H12L11 22l8.5-11.5H12L13 2z"/></svg>',
+    "Hydrogen": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/></svg>',
+    "General": '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>',
+}
+
+# Logo: a setting sun cut by horizontal stripes
+LOGO = ('<svg viewBox="0 0 32 32" width="34" height="34"><defs><linearGradient id="lg" x1="0" y1="0" x2="0" y2="1">'
+        '<stop offset="0" stop-color="#FF7A2F"/><stop offset="1" stop-color="#E5372B"/></linearGradient></defs>'
+        '<rect width="32" height="32" rx="9" fill="#141414"/><circle cx="16" cy="17" r="8.5" fill="url(#lg)"/>'
+        '<rect x="5" y="17.2" width="22" height="1.8" fill="#141414"/><rect x="5" y="20.6" width="22" height="1.8" fill="#141414"/>'
+        '<rect x="5" y="24" width="22" height="1.8" fill="#141414"/></svg>')
+
+# Decorative sun-stripe artwork for page heroes
+SUN_ART = ('<svg viewBox="0 0 240 150" width="240" height="150" aria-hidden="true"><defs>'
+           '<linearGradient id="sg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFB547"/>'
+           '<stop offset=".55" stop-color="#FF7A2F"/><stop offset="1" stop-color="#E5372B"/></linearGradient>'
+           '<clipPath id="sc"><circle cx="120" cy="120" r="96"/></clipPath></defs>'
+           '<g clip-path="url(#sc)"><rect x="0" y="0" width="240" height="150" fill="url(#sg)"/>'
+           + "".join(f'<rect x="0" y="{y}" width="240" height="{h}" fill="#FFFFFF"/>'
+                     for y, h in [(78, 3), (92, 4), (106, 6), (121, 8), (137, 12)])
+           + '</g></svg>')
+
+_CSS = f"""
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Inter+Tight:wght@600;700;800&display=swap');
+html, body, .stApp, .stApp p, .stApp span, .stApp div, .stApp label, .stApp li, .stApp a, .stApp td, .stApp th,
+.stApp input, .stApp textarea, .stApp button, [data-baseweb] *, [data-testid="stSidebar"] * {{ font-family: {FONT_STACK} !important; }}
+.stApp h1, .stApp h2, .stApp h3, .disp, .disp * {{ font-family: {DISPLAY_STACK} !important; }}
+[data-testid="stIconMaterial"], span[class*="material-symbols"], .material-icons {{ font-family: 'Material Symbols Rounded' !important; }}
+.stApp {{ background:{CANVAS}; color:{TEXT}; -webkit-font-smoothing:antialiased; font-feature-settings: "cv11", "ss01"; }}
+[data-testid="stHeader"] {{ background: transparent; height: 0; }}
+[data-testid="stToolbar"], #MainMenu, footer {{ visibility: hidden; }}
+.block-container {{ padding: 0 2.4rem 4rem 2.4rem !important; max-width: 1480px !important; }}
+[data-testid="stVerticalBlock"] {{ gap: .75rem; }}
+.stApp p {{ color:{TEXT}; }}
+/* ===== header ===== */
+.mast {{ margin: 0 -2.4rem; padding: 16px 2.4rem; background:#fff; display:grid; grid-template-columns: 1fr auto 1fr;
+  align-items:center; border-bottom:1px solid {LINE}; }}
+.mast .brand {{ display:flex; align-items:center; gap:12px; }}
+.mast .name {{ font-family:{DISPLAY_STACK} !important; font-weight:800; font-size:24px; letter-spacing:-.02em; color:{RED}; line-height:1; }}
+.mast .name span {{ color:{INK}; font-family:{DISPLAY_STACK} !important; }}
+.mast .tagl {{ font-size:12px; color:{MUTED}; margin-top:4px; letter-spacing:.01em; }}
+.mast .live {{ display:inline-flex; align-items:center; gap:8px; font-size:13px; font-weight:500; color:#3F3F46;
+  background:{CANVAS}; border:1px solid {LINE}; padding:6px 14px; border-radius:999px; }}
+.mast .r {{ display:flex; justify-content:flex-end; align-items:center; gap:18px; }}
+.mast .who {{ font-size:14px; font-weight:600; color:{INK}; }}
+.mast .sub {{ background: linear-gradient(135deg, {ORANGE}, {RED} 60%); color:#fff !important; font-weight:600; font-size:14px;
+  padding: 10px 22px; border-radius:999px; text-decoration:none; box-shadow: 0 6px 16px -6px rgba(229,55,43,.6); }}
+.sunline {{ margin: 0 -2.4rem; height:3px; background: linear-gradient(90deg, #FFB547, {ORANGE} 35%, {RED} 70%, {DARK_RED}); }}
+.dot {{ width:8px; height:8px; border-radius:50%; background:#16A34A; display:inline-block; box-shadow:0 0 0 0 rgba(22,163,74,.6); animation:pulse 1.8s infinite; }}
+@keyframes pulse {{ 0%{{box-shadow:0 0 0 0 rgba(22,163,74,.6)}} 70%{{box-shadow:0 0 0 8px rgba(22,163,74,0)}} 100%{{box-shadow:0 0 0 0 rgba(22,163,74,0)}} }}
+/* ===== nav: pill track ===== */
+.st-key-navbar {{ padding: 18px 0 2px 0; }}
+.st-key-navbar [role="radiogroup"] {{ display:inline-flex; flex-wrap:wrap; gap:4px; background:#EEEDE9; padding:5px; border-radius:999px; }}
+.st-key-navbar label {{ margin:0 !important; padding: 9px 18px !important; border-radius:999px; cursor:pointer; transition: background .15s; }}
+.st-key-navbar label > div:first-child {{ display:none !important; }}
+.st-key-navbar label p {{ font-size:14.5px !important; font-weight:600 !important; color:#44403C !important; white-space:nowrap; }}
+.st-key-navbar label:hover {{ background:#fff; }}
+.st-key-navbar label:has(input:checked) {{ background:{INK}; box-shadow: 0 4px 10px -4px rgba(0,0,0,.4); }}
+.st-key-navbar label:has(input:checked) p {{ color:#fff !important; }}
+/* ===== search / status / export bar ===== */
+.st-key-appbar {{ padding: 6px 0 4px 0; }}
+.st-key-appbar [data-testid="stTextInput"] input {{ height:48px; font-size:15px; background:#fff; padding-left:18px; }}
+.st-key-appbar [data-testid="stTextInput"] > div > div {{ border-radius:12px; border:1px solid {LINE}; background:#fff; }}
+.st-key-appbar [data-testid="stTextInput"] > div > div:focus-within {{ border-color:{RED}; box-shadow:0 0 0 3px rgba(229,55,43,.12); }}
+.st-key-appbar [role="radiogroup"] {{ display:inline-flex; flex-wrap:nowrap; gap:2px; background:#fff; border:1px solid {LINE}; border-radius:12px; padding:4px; }}
+.st-key-appbar [role="radiogroup"] label {{ margin:0 !important; padding: 8px 14px !important; border-radius:9px; }}
+.st-key-appbar [role="radiogroup"] label > div:first-child {{ display:none !important; }}
+.st-key-appbar [role="radiogroup"] label p {{ font-size:14px !important; font-weight:500; color:#44403C !important; white-space:nowrap; }}
+.st-key-appbar [role="radiogroup"] label:has(input:checked) {{ background:{RED}; }}
+.st-key-appbar [role="radiogroup"] label:has(input:checked) p {{ color:#fff !important; font-weight:600; }}
+.stDownloadButton button {{ height:48px; border-radius:12px !important; font-weight:600 !important; background:{INK} !important;
+  color:#fff !important; border:none !important; }}
+.stDownloadButton button:hover {{ background:{RED} !important; }}
+.stDownloadButton button p {{ color:#fff !important; }}
+/* ===== ticker ===== */
+.strip {{ display:flex; align-items:center; height:44px; background:{INK}; border-radius:12px; overflow:hidden; }}
+.strip .lbl {{ flex:0 0 auto; height:100%; display:flex; align-items:center; gap:8px; padding:0 16px; color:#fff; font-size:12px;
+  font-weight:700; letter-spacing:.1em; background: linear-gradient(135deg, {ORANGE}, {RED}); }}
+.strip .vp {{ overflow:hidden; flex:1; }}
+.strip .track {{ display:inline-flex; white-space:nowrap; animation: tick 240s linear infinite; }}
+.strip:hover .track {{ animation-play-state: paused; }}
+.strip a {{ display:inline-flex; align-items:center; gap:10px; padding:0 24px; color:#E7E5E4 !important; text-decoration:none;
+  font-size:13.5px; font-weight:500; border-right:1px solid #2E2E2E; }}
+.strip a:hover {{ color:#fff !important; }}
+.strip a i {{ width:7px; height:7px; border-radius:50%; display:inline-block; }}
+.strip a em {{ color:#8A8580; font-style:normal; font-size:12px; }}
+@keyframes tick {{ from {{ transform: translateX(0); }} to {{ transform: translateX(-50%); }} }}
+/* ===== page hero ===== */
+.hero {{ display:flex; justify-content:space-between; align-items:flex-end; gap:24px; background:#fff; border:1px solid {LINE};
+  border-radius:20px; padding: 28px 32px 0 32px; overflow:hidden; margin-top:6px; }}
+.hero .eyebrow {{ display:inline-flex; align-items:center; gap:8px; font-size:12px; font-weight:700; letter-spacing:.12em; text-transform:uppercase; color:{RED}; }}
+.hero h1 {{ font-size:40px !important; font-weight:800 !important; letter-spacing:-.03em; color:{INK} !important; margin: 8px 0 6px 0 !important;
+  padding:0 !important; line-height:1.05 !important; }}
+.hero p {{ font-size:16px; color:{MUTED} !important; max-width:720px; margin:0 0 26px 0; line-height:1.5; }}
+.hero .art {{ flex:0 0 auto; align-self:flex-end; line-height:0; }}
+/* ===== KPI cards ===== */
+.kpis {{ display:grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap:14px; }}
+.kpis > div {{ background:#fff; border:1px solid {LINE}; border-radius:16px; padding:18px 20px; position:relative; overflow:hidden; }}
+.kpis > div.hot {{ border-color:#F6C7C2; background: linear-gradient(180deg, #FFF6F4, #fff 70%); }}
+.kpis > div.hot:before {{ content:""; position:absolute; left:0; top:0; right:0; height:3px; background: linear-gradient(90deg, {ORANGE}, {RED}); }}
+.kpis .k {{ font-size:12px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; color:#44403C; }}
+.kpis .v {{ font-family:{DISPLAY_STACK} !important; font-size:34px; font-weight:700; letter-spacing:-.03em; color:{INK}; margin-top:8px;
+  line-height:1.05; font-variant-numeric: tabular-nums; }}
+.kpis .hot .v {{ color:{RED}; }}
+/* ===== overview cards ===== */
+.ov {{ display:grid; grid-template-columns: 1.15fr 1fr .95fr; gap:14px; }}
+.ov > div {{ background:#fff; border:1px solid {LINE}; border-radius:16px; padding:20px 22px; }}
+.ov h6 {{ font-size:12px !important; font-weight:700 !important; letter-spacing:.1em; text-transform:uppercase; color:{INK} !important;
+  margin:0 0 16px 0 !important; padding:0 !important; }}
+.hb {{ display:grid; grid-template-columns: 120px 1fr 56px; align-items:center; gap:12px; margin-bottom:12px; font-size:14px; color:{INK}; }}
+.hb .lab {{ white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:500; }}
+.hb .trk {{ height:8px; background:#F1EFEB; border-radius:99px; overflow:hidden; }}
+.hb .trk i {{ display:block; height:100%; border-radius:99px; }}
+.hb .val {{ text-align:right; color:{INK}; font-weight:600; font-size:13px; font-variant-numeric: tabular-nums; }}
+.stack {{ display:flex; height:34px; border-radius:10px; overflow:hidden; gap:2px; }}
+.stack div {{ display:flex; align-items:center; justify-content:center; color:#fff; font-weight:600; font-size:12.5px; min-width:20px; }}
+.legend {{ display:flex; flex-wrap:wrap; gap:8px 16px; margin-top:14px; font-size:13.5px; font-weight:500; color:{INK}; }}
+.legend span {{ color:{INK} !important; }}
+.legend i {{ width:9px; height:9px; border-radius:3px; display:inline-block; margin-right:6px; vertical-align:-1px; }}
+.cols {{ display:flex; align-items:flex-end; gap:14px; height:150px; }}
+.cols div {{ flex:1; display:flex; flex-direction:column; align-items:center; justify-content:flex-end; height:100%; font-size:13px; color:{INK}; }}
+.cols b {{ font-weight:600; margin-bottom:6px; font-variant-numeric: tabular-nums; }}
+.cols i {{ display:block; width:100%; max-width:30px; background:#D6D3CE; border-radius:6px 6px 2px 2px; }}
+.cols span {{ color:{TEXT} !important; font-weight:500; margin-top:8px; font-size:12.5px; }}
+/* ===== section heading ===== */
+.h2 {{ font-family:{DISPLAY_STACK} !important; font-size:26px; font-weight:800; letter-spacing:-.02em; color:{INK}; margin: 22px 0 0 0; }}
+.h2sub {{ color:{MUTED}; font-size:15px; margin: 2px 0 4px 0; }}
+/* ===== tables ===== */
+.tcard {{ background:#fff; border:1px solid {LINE}; border-radius:16px; overflow:hidden; }}
+.ptable {{ width:100%; border-collapse:collapse; font-size:14.5px; }}
+.ptable th {{ text-align:left; font-size:11.5px; letter-spacing:.1em; font-weight:700; color:#57534E; text-transform:uppercase;
+  padding: 14px 18px; border-bottom:1px solid {LINE}; background:#FBFAF8; }}
+.ptable td {{ padding: 16px 18px; border-bottom:1px solid #F1EFEB; vertical-align:top; color:{TEXT}; }}
+.ptable tr:last-child td {{ border-bottom:none; }}
+.ptable tr:hover td {{ background:#FFFAF8; }}
+.ptable a.tt {{ color:{INK} !important; font-weight:600; text-decoration:none; font-size:15.5px; line-height:1.4; }}
+.ptable a.tt:hover {{ color:{RED} !important; }}
+.ptable .sm {{ color:{MUTED}; font-size:12.5px; margin-top:4px; }}
+.ptable .sum {{ color:#57534E; font-size:13.5px; margin-top:6px; line-height:1.5; }}
+.ptable .dl {{ font-weight:700; white-space:nowrap; color:{INK}; font-variant-numeric: tabular-nums; }}
+.ptable .dl.hot {{ color:{RED}; }}
+.ptable .cap {{ font-weight:700; white-space:nowrap; color:{INK}; }}
+.tag {{ display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; padding:3px 9px; border-radius:999px;
+  margin: 0 6px 6px 0; white-space:nowrap; }}
+.kick {{ display:inline-block; font-size:11px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; padding:3px 9px; border-radius:6px; }}
+.new {{ background:{RED}; color:#fff; font-size:10px; font-weight:700; padding:2px 7px; border-radius:5px; margin-left:8px; vertical-align:2px; letter-spacing:.04em; }}
+.watch {{ background:#FEF3C7; color:#92400E; font-size:11.5px; font-weight:600; padding:2px 8px; border-radius:5px; margin-right:6px; }}
+/* ===== top stories ===== */
+.stories {{ display:grid; grid-template-columns: 1.35fr 1fr 1fr; gap:14px; }}
+.stories > div {{ background:#fff; border:1px solid {LINE}; border-radius:18px; padding:22px 24px; display:flex; flex-direction:column; }}
+.stories > div.lead {{ background:{INK}; border-color:{INK}; position:relative; overflow:hidden; }}
+.stories > div.lead:after {{ content:""; position:absolute; right:-70px; bottom:-70px; width:200px; height:200px; border-radius:50%;
+  background: radial-gradient(circle at 35% 35%, #FFB547, {ORANGE} 45%, {RED} 75%); opacity:.9; }}
+.stories a {{ font-family:{DISPLAY_STACK} !important; color:{INK} !important; text-decoration:none; font-weight:700; letter-spacing:-.015em;
+  line-height:1.2; display:block; margin-top:12px; font-size:20px; position:relative; z-index:1; }}
+.stories .lead a {{ color:#fff !important; font-size:28px; max-width:88%; }}
+.stories a:hover {{ color:{RED} !important; }}
+.stories .lead a:hover {{ color:#FFB547 !important; }}
+.stories p {{ color:#A8A29E !important; font-size:14.5px; line-height:1.55; margin: 12px 0 0 0; position:relative; z-index:1; max-width:68%; }}
+.stories .kick {{ align-self:flex-start; position:relative; z-index:1; }}
+.stories .m {{ color:{MUTED}; font-size:12.5px; margin-top:auto; padding-top:14px; position:relative; z-index:1; }}
+.stories .lead .m {{ color:#A8A29E; }}
+.stories .big {{ font-family:{DISPLAY_STACK} !important; font-size:34px; font-weight:800; letter-spacing:-.03em; color:{RED}; margin-top:14px; line-height:1; position:relative; z-index:1; }}
+.stories .lead .big {{ color:#fff; }}
+/* ===== sidebar ===== */
+section[data-testid="stSidebar"] {{ background:#fff; border-right:1px solid {LINE}; }}
+.refine {{ font-family:{DISPLAY_STACK} !important; font-size:20px; font-weight:800; color:{INK}; letter-spacing:-.01em; margin: 6px 0 2px 0; }}
+.refine-sub {{ font-size:13px; color:{MUTED}; margin-bottom:6px; }}
+.sec {{ font-size:11.5px; font-weight:700; letter-spacing:.12em; color:#57534E; text-transform:uppercase; margin: 18px 0 6px 0; }}
+section[data-testid="stSidebar"] [role="radiogroup"] {{ gap:2px; }}
+section[data-testid="stSidebar"] [role="radiogroup"] label {{ width:100%; padding: 8px 12px !important; border-radius:10px; margin:0 !important; }}
+section[data-testid="stSidebar"] [role="radiogroup"] label:hover {{ background:{CANVAS}; }}
+section[data-testid="stSidebar"] [role="radiogroup"] label > div:first-child {{ display:none !important; }}
+section[data-testid="stSidebar"] [role="radiogroup"] label p {{ font-size:14.5px !important; color:#44403C !important; }}
+section[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) {{ background:#FDECEA; }}
+section[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p {{ color:{DARK_RED} !important; font-weight:600; }}
+section[data-testid="stSidebar"] label[data-testid="stWidgetLabel"] p {{ font-size:12.5px !important; font-weight:600; color:{MUTED} !important; }}
+section[data-testid="stSidebar"] .stButton button {{ border-radius:10px; border:1px solid {LINE}; font-weight:600; }}
+/* ===== stakeholder intel ===== */
+.st-key-rolebar {{ padding: 2px 0 6px 0; }}
+.st-key-rolebar [role="radiogroup"] {{ display:flex; flex-wrap:wrap; gap:8px; }}
+.st-key-rolebar label {{ margin:0 !important; padding: 9px 16px !important; border-radius:12px; border:1px solid {LINE}; background:#fff; cursor:pointer; }}
+.st-key-rolebar label > div:first-child {{ display:none !important; }}
+.st-key-rolebar label p {{ font-size:14px !important; font-weight:600 !important; color:{TEXT} !important; white-space:nowrap; }}
+.st-key-rolebar label:hover {{ border-color:#F6C7C2; }}
+.st-key-rolebar label:has(input:checked) {{ background: linear-gradient(135deg, {ORANGE}, {RED}); border-color:{RED}; box-shadow:0 6px 14px -8px rgba(229,55,43,.7); }}
+.st-key-rolebar label:has(input:checked) p {{ color:#fff !important; }}
+.rolecard {{ background:{INK}; border-radius:18px; padding:22px 26px; margin-top:4px; }}
+.rolecard h3 {{ color:#fff !important; font-size:22px !important; font-weight:800 !important; margin:10px 0 6px 0 !important; padding:0 !important; letter-spacing:-.02em; }}
+.rolecard p {{ color:#D6D3D1 !important; font-size:14.5px; margin:0; line-height:1.55; max-width:980px; }}
+.rolecard .kick {{ background:rgba(255,122,47,.18) !important; color:#FFB547 !important; }}
+.icard {{ background:#fff; border:1px solid {LINE}; border-left:5px solid {RED}; border-radius:16px; padding:18px 22px; margin-bottom:14px; }}
+.ihead {{ display:flex; justify-content:space-between; gap:18px; align-items:flex-start; }}
+.icard .dline {{ font-size:11.5px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:{RED}; }}
+.icard a.tt {{ display:block; font-family:{DISPLAY_STACK} !important; font-size:19px; font-weight:700; color:{INK} !important; text-decoration:none;
+  line-height:1.3; margin:5px 0 6px 0; letter-spacing:-.01em; }}
+.icard a.tt:hover {{ color:{RED} !important; }}
+.icard .sm {{ font-size:12.5px; }}
+.sevbig {{ flex:0 0 auto; font-size:12px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; border:1.5px solid; border-radius:999px; padding:5px 12px; white-space:nowrap; }}
+.blk {{ background:#FBFAF8; border:1px solid #F1EFEB; border-radius:12px; padding:14px 16px; margin-top:12px; }}
+.blk.lib {{ background:#fff; }}
+.pbb {{ display:inline-block; font-size:13px; font-weight:700; color:{INK}; background:#fff; border:1px solid {LINE}; padding:4px 10px; border-radius:8px; margin-right:8px; }}
+.pbb.gen {{ color:#57534E; }}
+.bod {{ font-size:12px; color:{MUTED}; margin-right:8px; }}
+.sev {{ display:inline-block; font-size:11px; font-weight:700; color:#fff; padding:3px 9px; border-radius:6px; letter-spacing:.04em; text-transform:uppercase; vertical-align:1px; }}
+.what {{ font-size:13.5px; color:#57534E; margin-top:10px; line-height:1.5; }}
+.imp {{ font-size:14.5px; color:{INK}; margin-top:8px; line-height:1.5; }}
+.acts {{ margin:8px 0 0 0; padding-left:0; list-style:none; }}
+.acts li {{ position:relative; padding-left:26px; margin:6px 0; font-size:14px; color:{TEXT}; line-height:1.45; }}
+.acts li:before {{ content:""; position:absolute; left:0; top:2px; width:15px; height:15px; border:2px solid {RED}; border-radius:4px; }}
+.stg {{ display:grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap:8px; margin-top:12px; }}
+.stg > div {{ background:#fff; border:1px dashed #E2DFD9; border-radius:10px; padding:8px 10px; min-height:44px; }}
+.stg > div.on {{ border:1px solid #F6C7C2; background:#FFF6F4; }}
+.stg b {{ display:block; font-size:12px; color:{MUTED}; margin-bottom:4px; letter-spacing:.04em; }}
+.stg > div.on b {{ color:{RED}; }}
+.stg span {{ display:block; font-size:12.5px; color:{INK}; line-height:1.4; margin-top:3px; }}
+.smx td {{ font-size:13px; }}
+.smx .st {{ background:#FFF6F4; border:1px solid #F6C7C2; border-radius:8px; padding:6px 8px; margin-bottom:6px; color:{INK}; line-height:1.4; }}
+.smx .na {{ color:#C9C6C0; }}
+.smx .pbn b {{ color:{INK}; font-size:13.5px; }}
+/* ===== technology filter bar + view-as ===== */
+.st-key-techbar {{ background:#fff; border:1px solid {LINE}; border-radius:14px; padding:8px 12px; }}
+.st-key-techbar [role="radiogroup"] {{ display:flex; flex-wrap:wrap; gap:6px; }}
+.st-key-techbar label {{ margin:0 !important; padding:8px 14px !important; border-radius:10px; background:{CANVAS}; border:1px solid transparent; cursor:pointer; }}
+.st-key-techbar label > div:first-child {{ display:none !important; }}
+.st-key-techbar label p {{ font-size:14px !important; font-weight:600 !important; color:{TEXT} !important; white-space:nowrap; }}
+.st-key-techbar label:hover {{ border-color:#F6C7C2; }}
+.st-key-techbar label:has(input:checked) {{ background: linear-gradient(135deg, {ORANGE}, {RED}); box-shadow:0 6px 14px -8px rgba(229,55,43,.7); }}
+.st-key-techbar label:has(input:checked) p {{ color:#fff !important; }}
+.st-key-techbar [data-baseweb="select"] > div {{ border-radius:10px; background:{INK}; border:none; min-height:42px; }}
+.st-key-techbar [data-baseweb="select"] div, .st-key-techbar [data-baseweb="select"] span {{ color:#fff !important; font-weight:600; }}
+.st-key-techbar [data-baseweb="select"] svg {{ fill:#fff; }}
+/* ===== inline action box (every table row) ===== */
+.abox {{ margin-top:10px; background:#FFF8F6; border:1px solid #F8D5CF; border-left:4px solid {RED}; border-radius:10px; padding:10px 12px; }}
+.ab-h {{ font-size:11.5px; font-weight:800; letter-spacing:.07em; text-transform:uppercase; color:{DARK_RED}; display:flex; align-items:center; gap:8px; }}
+.ab-imp {{ font-size:13.5px; color:{INK}; margin-top:6px; line-height:1.45; }}
+.ab-row {{ margin-top:8px; }}
+.ab-row b {{ font-size:12.5px; color:{INK}; margin-right:6px; }}
+.ab-row ul {{ margin:4px 0 0 0; padding-left:18px; }}
+.ab-row li {{ font-size:13px; color:{TEXT}; margin:2px 0; line-height:1.4; }}
+.schip {{ display:inline-block; font-size:11px; font-weight:700; color:{RED}; background:#fff; border:1px solid #F6C7C2; border-radius:6px;
+  padding:1px 7px; margin-right:4px; cursor:help; }}
+/* ===== all perspectives + RFP lifecycle ===== */
+.abox.all {{ background:#FAFAF9; border-color:{LINE}; border-left-color:{INK}; }}
+.abox.all .ab-h {{ color:{INK}; }}
+.pgrid {{ display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap:6px; margin-top:8px; }}
+.pg-c {{ background:#fff; border:1px solid {LINE}; border-top:3px solid {RED}; border-radius:8px; padding:7px 9px; }}
+.pg-h {{ font-size:11.5px; font-weight:700; color:{INK}; display:flex; justify-content:space-between; align-items:center; gap:4px; }}
+.pg-h .sev {{ font-size:10px; padding:1px 6px; }}
+.pg-a {{ font-size:12px; color:#44403C; margin-top:4px; line-height:1.35; }}
+.rfpb {{ display:inline-block; font-size:10.5px; font-weight:800; letter-spacing:.05em; color:#fff; background:{RED}; padding:2px 8px;
+  border-radius:5px; margin-left:4px; text-transform:none; }}
+.rfpb.rule {{ background:{INK}; }}
+.lcs {{ display:grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap:6px; margin-top:6px; }}
+.lcs > div {{ background:#fff; border:1px dashed #E2DFD9; border-radius:8px; padding:6px 8px; min-height:40px; }}
+.lcs > div.on {{ border:1px solid #F6C7C2; background:#FFF6F4; }}
+.lcs b {{ display:block; font-size:11px; color:{MUTED}; letter-spacing:.03em; margin-bottom:3px; }}
+.lcs > div.on b {{ color:{RED}; }}
+.lcs span {{ display:block; font-size:12px; color:{INK}; line-height:1.35; margin-top:3px; }}
+.ab-dw {{ font-size:12.5px; color:#44403C; margin-top:6px; line-height:1.4; }}
+.ab-dw.warn {{ color:{DARK_RED}; }}
+.hmx td.hm {{ min-width:150px; }}
+.hmx td.hm b {{ display:block; font-size:11px; letter-spacing:.05em; text-transform:uppercase; }}
+.hmx td.hm span {{ display:block; font-size:12px; color:{INK}; margin-top:3px; line-height:1.35; }}
+.rolecard .kick {{ display:inline-block; font-size:11px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; padding:3px 9px; border-radius:6px; }}
+.ptable tr.hasab td {{ border-bottom:none; padding-bottom:4px; }}
+.ptable tr.abrow td {{ padding-top:0; padding-bottom:18px; border-bottom:2px solid #E2DFD9; }}
+.ptable tr.abrow:hover td {{ background:transparent; }}
+.ptable tr.abrow .abox {{ margin-top:6px; position:relative; }}
+.ptable tr.abrow .abox:before {{ content:""; position:absolute; top:-7px; left:22px; width:12px; height:12px; background:inherit;
+  border-left:1px solid #F8D5CF; border-top:1px solid #F8D5CF; transform:rotate(45deg); }}
+.ptable tr.abrow .abox.all:before {{ border-color:{LINE}; }}
+.ab-for {{ font-size:11px; font-weight:600; color:{MUTED}; text-transform:none; letter-spacing:0; margin-left:auto; }}
+/* ===== plotly cards ===== */
+div[data-testid="stPlotlyChart"] {{ background:#fff; border:1px solid {LINE}; border-radius:16px; padding:8px; }}
+/* ===== newspaper preview ===== */
+.paper {{ background:#FCE9DC; padding: 26px 34px; border-radius:6px; box-shadow: 0 30px 60px -30px rgba(0,0,0,.45); color:#111; max-width: 1100px; margin: 8px auto; }}
+.stApp .paper, .stApp .paper div, .stApp .paper p, .stApp .paper span, .stApp .paper a, .stApp .paper h5 {{ font-family: Georgia, 'Times New Roman', serif !important; }}
+.stApp .paper .sh {{ font-family: Arial, Helvetica, sans-serif !important; }}
+.paper .mt {{ text-align:center; font-size:64px; font-weight:700; letter-spacing:-.02em; line-height:1; }}
+.paper .ms {{ text-align:center; font-size:14px; letter-spacing:.5em; margin-top:6px; }}
+.paper .dl {{ display:flex; justify-content:space-between; border-top:3px double #111; border-bottom:1px solid #111; padding:5px 0; margin:14px 0; font-size:12px; letter-spacing:.08em; text-transform:uppercase; }}
+.paper .lead {{ font-size:40px; font-weight:700; line-height:1.08; margin: 6px 0 8px 0; }}
+.paper .deck {{ font-style:italic; font-size:17px; color:#333; }}
+.paper .cols3 {{ display:grid; grid-template-columns: repeat(3,1fr); gap: 0 22px; margin-top: 14px; border-top:1px solid #111; padding-top:10px; }}
+.paper .cols3 > div {{ border-left:1px solid #C9A994; padding-left:16px; }}
+.paper .cols3 > div:first-child {{ border-left:none; padding-left:0; }}
+.paper .sh {{ background:{DARK_RED}; color:#fff; font-weight:700; font-size:12px; letter-spacing:.12em; padding:3px 8px; display:inline-block; margin-bottom:6px; }}
+.paper h5 {{ font-size:18px !important; line-height:1.2; margin:6px 0 4px 0 !important; font-weight:700; color:#111 !important; padding:0; }}
+.paper p {{ font-size:14px; line-height:1.45; color:#222 !important; margin:0 0 10px 0; text-align:justify; }}
+/* ===== login ===== */
+.login {{ max-width:440px; margin: 10vh auto 0 auto; padding:30px; background:#fff; border:1px solid {LINE}; border-radius:18px; text-align:center; }}
+.login .name {{ font-family:{DISPLAY_STACK} !important; font-weight:800; font-size:26px; color:{RED}; margin-top:4px; }}
+.login .name span {{ color:{INK}; }}
+"""
+
+# Streamlit's markdown ends an HTML block at the first blank line, so the style block must not contain any.
+CSS = "<style>\n" + "\n".join(line for line in _CSS.splitlines() if line.strip()) + "\n</style>"
+
+# ======================================================================
+# streamlit_app.py
+# ======================================================================
+# Sunstripe Intel - live Solar / BESS / Wind / Data Center news, RFPs, regulation and a daily energy newspaper.
+import html
+import io
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import pandas as pd  # noqa: E402
+import requests  # noqa: E402
+import plotly.express as px  # noqa: E402
+import streamlit as st  # noqa: E402
+
+
+REFRESH_SEC = 600
+PAGE_SIZE = 25
+CONTACT = "mailto:sales@example.com"     # change to your sales address
+PAGES = ["Live News", "Stakeholder Intel", "RFPs & Tenders", "Regulation", "Deals & PPAs", "Analytics", "Newspaper", "Sources"]
+TECHS = ["Solar", "BESS", "Wind", "Data Center", "Grid", "Hydrogen"]
+PAGE_INTRO = {
+    "Live News": ("Live market intelligence", "Every Solar, Storage, Wind and Data Center headline from {n} sources, "
+                  "tagged by technology, market and project size, and refreshed every 10 minutes."),
+    "RFPs & Tenders": ("RFP & tender pipeline", "Utility RFPs, SECI and NTPC tenders, auctions and EOIs, with disclosed "
+                       "capacity and bid deadlines where published."),
+    "Regulation": ("Market regulation", "FERC, CERC, MNRE, state PUCs, Ofgem and the EU: the rules that move "
+                   "interconnection, tariffs and procurement."),
+    "Deals & PPAs": ("Deals & PPAs", "M&A, project finance, offtake agreements and construction milestones."),
+    "Stakeholder Intel": ("Stakeholder intelligence", "What today's regulations and market moves mean for each kind of firm, "
+                          "with the actions to take and, for engineering firms, the impact at each design stage from 10% to IFC."),
+    "Analytics": ("Market analytics", "Where activity is concentrating, by technology, market and time."),
+    "Newspaper": ("The Energy Daily", "Today's energy news, typeset as a print-ready broadsheet you can download and share."),
+    "Sources": ("Source health", "Every feed Sunstripe Intel watches and how it is performing right now."),
+}
+WINDOWS = {"Last 24 hours": 1, "Last 3 days": 3, "Last 7 days": 7, "Last 30 days": 30, "Last 90 days": 90, "All history": 3650}
+
+st.set_page_config(page_title=f"{BRAND} {BRAND_SUFFIX}", page_icon="⚡", layout="wide", initial_sidebar_state="expanded")
+st.markdown(CSS, unsafe_allow_html=True)
+
+
+# ================================================================== access
+def _secret(key, default=None):
+    try:
+        return st.secrets.get(key, default)
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def gate() -> bool:
+    users, single = _secret("users"), _secret("APP_PASSWORD")
+    if not users and not single:
+        return True
+    if st.session_state.get("authed"):
+        return True
+    st.markdown(f'<div class="login"><div class="name">{BRAND} <span>{BRAND_SUFFIX}</span></div>'
+                f'<p style="margin:6px 0 0 0;color:#6B6F76">Sign in with your Sunstripe account.</p></div>',
+                unsafe_allow_html=True)
+    _, mid, _ = st.columns([1, 1.1, 1])
+    with mid.form("login"):
+        user = st.text_input("Email") if users else None
+        pw = st.text_input("Password", type="password")
+        if st.form_submit_button("Sign in", use_container_width=True, type="primary"):
+            if (users and user in users and str(users[user]) == pw) or (single and pw == single):
+                st.session_state.update(authed=True, user=user or "subscriber")
+                st.rerun()
+            st.error("Invalid credentials")
+    return False
+
+
+if not gate():
+    st.stop()
+
+
+# ================================================================== data
+@st.cache_data(ttl=REFRESH_SEC, show_spinner=False)
+def load_data():
+    rows, statuses = fetch_all()
+    kinds = {s["name"]: s.get("kind", "media") for s in SOURCES}
+    return merge(to_frame(rows, kinds), load_archive()), statuses, time.time()
+
+
+with st.spinner("Pulling the latest market signals…"):
+    df_all, statuses, loaded_at = load_data()
+now = pd.Timestamp.now(tz="UTC")
+esc = html.escape
+
+
+def has_any(values, selected):
+    return bool(set(values) & set(selected))
+
+
+def ago(ts):
+    if pd.isna(ts):
+        return ""
+    s = (now - ts).total_seconds()
+    if s < 3600:
+        return f"{max(int(s // 60), 1)}m ago"
+    if s < 86400:
+        return f"{int(s // 3600)}h ago"
+    return ts.strftime("%d %b")
+
+
+def gw(v):
+    return f"{v / 1000:,.1f}".removesuffix(".0") + " GW" if v >= 1000 else f"{v:,.0f} MW"
+
+
+def trim(text, n):
+    text = text if isinstance(text, str) else ""
+    return text if len(text) <= n else text[:n].rsplit(" ", 1)[0].rstrip(",.;:") + "…"
+
+
+def gwt(mw):
+    return f"{mw / 1000:,.1f}".removesuffix(".0") + " GW"
+
+
+def cap_label(r):
+    parts = []
+    if r["capacity_mw"] > 0:
+        parts.append(gw(r["capacity_mw"]))
+    if r["capacity_mwh"] > 0:
+        parts.append(gw(r["capacity_mwh"]).replace("GW", "GWh").replace("MW", "MWh"))
+    return " / ".join(parts) or "—"
+
+
+# ================================================================== header
+@st.fragment(run_every=60)
+def masthead():
+    age = time.time() - loaded_at
+    if age > REFRESH_SEC + 5:
+        st.rerun(scope="app")
+    ok = sum(s["ok"] for s in statuses)
+    who = esc(st.session_state.get("user", ""))
+    st.markdown(f'<div class="mast"><div class="brand"><div><div class="name">{BRAND} <span>{BRAND_SUFFIX}</span></div>'
+                f'<div class="tagl">Energy market intelligence</div></div></div>'
+                f'<div class="live"><span class="dot"></span>Live · updated {int(age // 60)} min ago · {ok}/{len(statuses)} sources</div>'
+                f'<div class="r">{f"<span class=who>{who}</span>" if who else ""}<a class="sub" href="{CONTACT}">Subscribe</a></div>'
+                f'</div><div class="sunline"></div>', unsafe_allow_html=True)
+
+
+masthead()
+with st.container(key="navbar"):
+    page = st.radio("Section", PAGES, horizontal=True, label_visibility="collapsed", key="page")
+
+
+def strip(frame):
+    if frame.empty:
+        return
+    items = "".join(
+        f'<a href="{esc(r.link)}" target="_blank"><i style="background:{SECTOR_COLORS.get(r.sectors[0], RED)}"></i>'
+        f'{esc(r.title[:100])}<em>{ago(r.published)}</em></a>' for r in frame.head(30).itertuples())
+    st.markdown(f'<div class="strip"><div class="lbl"><span class="dot" style="background:#fff"></span>LATEST</div>'
+                f'<div class="vp"><div class="track">{items}{items}</div></div></div>', unsafe_allow_html=True)
+
+
+# ================================================================== sidebar: Refine results
+def win_count(days):
+    return int((df_all["published"] >= now - pd.Timedelta(days=days)).sum()) if not df_all.empty else 0
+
+
+with st.sidebar:
+    st.markdown('<div class="refine">Refine results</div><div class="refine-sub">Filters apply to every tab.</div>',
+                unsafe_allow_html=True)
+    st.markdown('<div class="sec">Timing</div>', unsafe_allow_html=True)
+    window = st.radio("Timing", list(WINDOWS), index=2, label_visibility="collapsed",
+                      format_func=lambda k: f"{k}  {win_count(WINDOWS[k])}")
+    base_w = df_all[df_all["published"] >= now - pd.Timedelta(days=WINDOWS[window])] if not df_all.empty else df_all
+
+    st.markdown('<div class="sec">Markets</div>', unsafe_allow_html=True)
+    all_regions = sorted({r for v in df_all.get("regions", []) for r in v}) if not df_all.empty else []
+    regions = st.multiselect("Region", all_regions, placeholder="All regions")
+    st.caption("Pick a single country from the selector next to the search bar.")
+
+    st.markdown('<div class="sec">More filters</div>', unsafe_allow_html=True)
+    min_mw = st.number_input("Minimum size (MW or MWh)", min_value=0, value=0, step=50)
+    watch_raw = st.text_input("Watchlist", placeholder="NextEra, Adani, Fluence, AWS")
+    watch = [w.strip().lower() for w in watch_raw.split(",") if w.strip()]
+    src_opts = sorted(df_all["source"].unique()) if not df_all.empty else []
+    sources = st.multiselect("Sources", src_opts, placeholder="All sources")
+    st.write("")
+    if st.button("↻  Refresh data now", use_container_width=True):
+        load_data.clear()
+        st.rerun()
+
+
+# ================================================================== search / country / status bar
+ALL_C = "All countries"
+cpool = base_w if not regions else base_w[base_w["regions"].apply(lambda v: has_any(v, regions))]
+ccount = (pd.Series([c for v in cpool.get("countries", []) for c in v if c != "Global"]).value_counts()
+          if not cpool.empty else pd.Series(dtype=int))
+copts = [ALL_C] + list(ccount.index)
+if st.session_state.get("country") not in copts:      # keep a chosen country even if it has 0 items in this window
+    if st.session_state.get("country"):
+        copts.append(st.session_state["country"])
+with st.container(key="appbar"):
+    a2, a5, a3, a4, a6 = st.columns([2.15, 1.45, 1.85, 0.95, 0.95], vertical_alignment="center")
+    q = a2.text_input("Search", placeholder="🔍  Search companies, utilities, tenders or markets…", label_visibility="collapsed")
+    country = a5.selectbox("Country", copts, key="country", label_visibility="collapsed",
+                           format_func=lambda c: f"🌍  All countries · {int(ccount.sum())}" if c == ALL_C
+                           else f"{flag(c)}  {c} · {int(ccount.get(c, 0))}")
+    status = None
+    if page == "RFPs & Tenders":
+        status = a3.radio("Status", ["Open", "Closing ≤14d", "Closed", "All"], horizontal=True,
+                          label_visibility="collapsed", key="status")
+    export_slot = a4.empty()
+    report_slot = a6.empty()
+country = None if country == ALL_C else country
+
+ALL_T = "All technologies"
+TECH_ICON = {ALL_T: "◎", "Solar": "☀️", "BESS": "🔋", "Wind": "🌬️", "Data Center": "🖥️", "Grid": "⚡", "Hydrogen": "💧"}
+tpool = cpool if not country or cpool.empty else cpool[cpool["countries"].apply(lambda v: country in v)]
+
+
+def tech_n(t):
+    if tpool.empty:
+        return 0
+    return len(tpool) if t == ALL_T else int(tpool["sectors"].apply(lambda v: t in v).sum())
+
+
+with st.container(key="techbar"):
+    t1, t2 = st.columns([4.3, 1.35], vertical_alignment="center")
+    tech = t1.radio("Technology", [ALL_T] + TECHS, horizontal=True, label_visibility="collapsed", key="tech",
+                    format_func=lambda t: f"{TECH_ICON[t]}  {'All' if t == ALL_T else t} · {tech_n(t)}")
+    viewas = t2.selectbox("View as", ["all"] + list(ROLES), key="viewas", label_visibility="collapsed",
+                          format_func=lambda r: "👁  View as: All perspectives" if r == "all" else f"👁  View as: {ROLES[r][0]}")
+
+
+def role_label(r):
+    return "All perspectives" if r == "all" else ROLES[r][0]
+
+
+# ================================================================== filtering
+df = base_w.copy()
+if not df.empty:
+    if tech != ALL_T:
+        df = df[df["sectors"].apply(lambda v: tech in v)]
+    if regions:
+        df = df[df["regions"].apply(lambda v: has_any(v, regions))]
+    if country:
+        df = df[df["countries"].apply(lambda v: country in v)]
+    if sources:
+        df = df[df["source"].isin(sources)]
+    if q:
+        blob = (df["title"].fillna("") + " " + df["summary"].fillna("") + " " + df["publisher"].fillna("")).str.lower()
+        for term in q.lower().split():
+            df = df[blob.loc[df.index].str.contains(term, regex=False)]
+    if min_mw:
+        df = df[(df["capacity_mw"] >= min_mw) | (df["capacity_mwh"] >= min_mw)]
+    df = df.assign(watch=(df["title"].fillna("") + " " + df["summary"].fillna("")).str.lower()
+                   .apply(lambda t: [w for w in watch if w in t]))
+    df["size_mw"] = df[["capacity_mw", "capacity_mwh"]].max(axis=1)
+
+
+def of_type(*types):
+    return df[df["type"].isin(types)] if not df.empty else df
+
+
+# ================================================================== ticker + page hero
+ticker_src = df_all if not country or df_all.empty else df_all[df_all["countries"].apply(lambda v: country in v)]
+strip(ticker_src if not ticker_src.empty else df_all)
+_title, _sub = PAGE_INTRO[page]
+if country:
+    _eyebrow = f"● {esc(page)} · country view"
+    _h1 = f"{flag(country)} {esc(country)}"
+    _p = f"{esc(_title)} for {esc(country)} · {len(df):,} stories in view. {esc(_sub.format(n=len(SOURCES)))}"
+else:
+    _eyebrow, _h1, _p = f"● {esc(page)}", esc(_title), esc(_sub.format(n=len(SOURCES)))
+st.markdown(f'<div class="hero"><div><div class="eyebrow">{_eyebrow}</div><h1>{_h1}</h1>'
+            f'<p>{_p}</p></div><div class="art">{SUN_ART}</div></div>', unsafe_allow_html=True)
+
+
+# ================================================================== components
+def kpis(items):
+    if country:   # "Markets" is always 1 inside a country view; show how many sources cover it instead
+        n_src = df["publisher"].nunique() if not df.empty else 0
+        items = [(f"{n_src}", "Sources covering", red) if k == "Markets" else (v, k, red) for v, k, red in items]
+    cells = "".join(f'<div class="{"hot" if red else ""}"><div class="k">{k}</div><div class="v">{v}</div></div>' for v, k, red in items)
+    st.markdown(f'<div class="kpis">{cells}</div>', unsafe_allow_html=True)
+
+
+def hbars(title, items):
+    if not items:
+        return f"<div><h6>{title}</h6><p>No data in view.</p></div>"
+    top = max(v for _, v, _ in items) or 1
+    rows = "".join(
+        f'<div class="hb"><span class="lab" title="{esc(lab)}">{esc(lab)}</span><div class="trk"><i style="width:{v / top * 100:.0f}%;'
+        f'background:{"linear-gradient(90deg,#FF7A2F,#E5372B)" if i == 0 else "#3F3F46"}"></i></div><span class="val">{disp}</span></div>'
+        for i, (lab, v, disp) in enumerate(items))
+    return f"<div><h6>{title}</h6>{rows}</div>"
+
+
+def stack(title, frame):
+    counts = {t: int(frame["sectors"].apply(lambda v, t=t: t in v).sum()) for t in TECHS + ["General"]} if not frame.empty else {}
+    counts = {k: v for k, v in counts.items() if v}
+    total = sum(counts.values()) or 1
+    segs = "".join(f'<div style="flex:{v};background:{SECTOR_COLORS[k]};color:{"#111" if k in ("Hydrogen", "General", "Grid") else "#fff"}"'
+                   f' title="{k}: {v}">{v if v / total > .04 else ""}</div>' for k, v in counts.items())
+    leg = "".join(f'<span><i style="background:{SECTOR_COLORS[k]}"></i>{k}</span>' for k in counts)
+    return f'<div><h6>{title}</h6><div class="stack">{segs or "<div style=flex:1;background:#ECEDEF></div>"}</div><div class="legend">{leg}</div></div>'
+
+
+def columns_chart(title, items, hi=0):
+    top = max([v for _, v in items] + [1])
+    cols = "".join(f'<div><b>{v}</b><i style="height:{max(v / top * 100, 4):.0f}px;background:{RED if i == hi else "#6B7280"}"></i>'
+                   f'<span>{esc(lab)}</span></div>' for i, (lab, v) in enumerate(items))
+    return f'<div><h6>{title}</h6><div class="cols">{cols}</div></div>'
+
+
+def market_counts(frame, n=5):
+    if frame.empty:
+        return []
+    s = pd.Series([c for v in frame["countries"] for c in v if c != "Global"]).value_counts().head(n)
+    return [(k, int(v), f"{v}") for k, v in s.items()]
+
+
+def market_gw(frame, n=5):
+    if frame.empty:
+        return []
+    x = frame[["countries", "size_mw"]].explode("countries").groupby("countries")["size_mw"].sum().div(1000)
+    x = x[(x > 0) & (x.index != "Global")].sort_values(ascending=False).head(n)
+    return [(k, float(v), f"{v:,.1f}".removesuffix(".0") + " GW") for k, v in x.items()]
+
+
+def by_day(frame, days=7):
+    out = []
+    for d in range(days - 1, -1, -1):
+        day = (now - pd.Timedelta(days=d)).normalize()
+        n = int(((frame["published"] >= day) & (frame["published"] < day + pd.Timedelta(days=1))).sum()) if not frame.empty else 0
+        out.append(("Today" if d == 0 else day.strftime("%a"), n))
+    return out, days - 1
+
+
+def overview(left, mid, right):
+    st.markdown(f'<div class="ov">{left}{mid}{right}</div>', unsafe_allow_html=True)
+
+
+def tags(r):
+    t = "".join(f'<span class="tag" style="background:{SECTOR_COLORS.get(s, "#999")}14;color:{SECTOR_COLORS.get(s, "#999")}">'
+                f'{esc(s)}</span>' for s in r["sectors"])
+    return t
+
+
+SEV_C = {"High": RED, "Medium": "#F59E0B", "Low": "#A8A29E"}
+
+
+ROLE_ICON = {"engineering": "📐", "developer": "🏗️", "epc": "👷", "utility": "🏛️", "investor": "💼", "oem": "🏭",
+             "largeload": "🖥️", "owner": "🔧"}
+
+
+def _item(r):
+    return {"title": r["title"], "summary": r["summary"], "type": r["type"], "sectors": r["sectors"]}
+
+
+def rfp_strip(g):
+    """Lifecycle strip for one stakeholder on one procurement archetype."""
+    rg = g["role_rfp"]
+    cells = "".join(f'<div class="{"on" if rg["phases"][ph] else ""}"><b>{PHASE_SHORT[i]}</b>'
+                    + "".join(f"<span>{esc(x)}</span>" for x in rg["phases"][ph]) + "</div>" for i, ph in enumerate(PHASES))
+    extra = ""
+    if rg["deliver"]:
+        extra += f'<div class="ab-dw"><b>Deliverables:</b> {esc(" · ".join(rg["deliver"]))}</div>'
+    if rg["watch"]:
+        extra += f'<div class="ab-dw warn"><b>Watch:</b> {esc(" · ".join(rg["watch"]))}</div>'
+    return f'<div class="lcs">{cells}</div>{extra}'
+
+
+def action_box(r):
+    """What this headline means for the selected perspective (or for every stakeholder)."""
+    item = _item(r)
+    if viewas == "all":
+        ap = all_perspectives(item)
+        is_rfp = r["type"] == "RFP / Tender"
+        if not is_rfp and all(s_ == "Low" and not any(v[3] for v in vs) for vs, s_ in ap.values()):
+            return ""
+        badge = ""
+        if is_rfp:
+            badge = "".join(f'<span class="rfpb">{esc(t["short"])}</span>' for t in match_rfps(r["title"], r["summary"] or ""))
+        else:
+            pbs = {v[3]["short"] for vs, _ in ap.values() for v in vs if v[3]}
+            badge = "".join(f'<span class="rfpb rule">{esc(x)}</span>' for x in pbs)
+        cells = ""
+        for role_, (vs, sev) in ap.items():
+            act = next((a for v in vs for a in v[1]["actions"] if a and a != "-"), "Monitor")
+            cells += (f'<div class="pg-c" style="border-top-color:{SEV_C[sev]}"><div class="pg-h">{ROLE_ICON[role_]} {esc(ROLES[role_][0])}'
+                      f'<span class="sev" style="background:{SEV_C[sev]}">{sev[0]}</span></div><div class="pg-a">{esc(act)}</div></div>')
+        return (f'<div class="abox all"><div class="ab-h">👁 Actions for this story · all perspectives {badge}</div>'
+                f'<div class="pgrid">{cells}</div></div>')
+    views = perspective(item, viewas)
+    sev = severity_of(views)
+    if not any(v[3] for v in views) and sev == "Low":
+        return ""
+    rows_html = ""
+    for name, g, stages, pb in views:
+        if "rfp" in g:
+            rows_html += (f'<div class="ab-row"><b>{esc(g["rfp"]["short"])} · what to do at each phase</b>{rfp_strip(g)}</div>')
+            continue
+        acts = [a for a in g["actions"] if a and a != "-"][:3]
+        chips = ""
+        if viewas == "engineering":
+            chips = "".join(f'<span class="schip" title="{esc(" · ".join(stages[s_]))}">{s_.split()[0]}</span>'
+                            for s_ in STAGES if stages.get(s_))
+        rows_html += (f'<div class="ab-row"><b>{esc(pb["short"] if pb else name)}</b>{chips}'
+                      f'<ul>{"".join(f"<li>{esc(a)}</li>" for a in acts)}</ul></div>')
+    return (f'<div class="abox"><div class="ab-h">{ROLE_ICON[viewas]} Actions for this story · {esc(ROLES[viewas][0])}'
+            f'<span class="sev" style="background:{SEV_C[sev]}">{sev}</span></div>'
+            f'<div class="ab-imp">{esc(views[0][1]["impact"])}</div>{rows_html}</div>')
+
+
+def news_table(frame, key, mode="news"):
+    if frame.empty:
+        st.info("Nothing matches these filters. Widen the timing or clear a filter in **Refine results**.")
+        return
+    pages = max(1, -(-len(frame) // PAGE_SIZE))
+    pg = st.session_state.get(f"pg_{key}", 1)
+    pg = min(pg, pages)
+    chunk = frame.iloc[(pg - 1) * PAGE_SIZE: pg * PAGE_SIZE]
+    if mode == "rfp":
+        head = "<tr><th style='width:120px'>Deadline ▲</th><th>Solicitation</th><th style='width:170px'>Tech</th>" \
+               "<th style='width:170px'>Market</th><th style='width:130px'>Capacity</th></tr>"
+    else:
+        head = "<tr><th style='width:110px'>Published</th><th>Headline</th><th style='width:170px'>Tech</th>" \
+               "<th style='width:170px'>Market</th><th style='width:160px'>Type</th></tr>"
+    body = []
+    for _, r in chunk.iterrows():
+        new = '<span class="new">NEW</span>' if (now - r["published"]) < pd.Timedelta(hours=6) else ""
+        w = "".join(f'<span class="watch">★ {esc(x)}</span>' for x in (r.get("watch") or []))
+        summ = f'<div class="sum">{esc(trim(r["summary"], 230))}</div>' if isinstance(r["summary"], str) and r["summary"] \
+            and r["summary"][:40].lower() != r["title"][:40].lower() else ""
+        title = (f'<a class="tt" href="{esc(r["link"])}" target="_blank">{esc(r["title"])}</a>{new}'
+                 f'<div class="sm">{w}{esc(str(r["publisher"]))} · {ago(r["published"])}</div>{summ}')
+        market = esc(", ".join(r["countries"][:3]))
+        if mode == "rfp":
+            if pd.notna(r["deadline"]):
+                hot = " hot" if r["deadline"] - now < pd.Timedelta(days=14) else ""
+                first = f'<div class="dl{hot}">{r["deadline"]:%b %d}</div><div class="sm">{r["deadline"]:%Y}</div>'
+            else:
+                first = f'<div class="dl">TBD</div><div class="sm">posted {r["published"]:%b %d}</div>'
+            last = f'<div class="cap">{cap_label(r)}</div>'
+        else:
+            first = f'<div class="dl">{r["published"]:%b %d}</div><div class="sm">{r["published"]:%H:%M} UTC</div>'
+            tc = TYPE_COLORS.get(r["type"], INK)
+            last = f'<span class="kick" style="background:{tc}12;color:{tc}">{esc(r["type"])}</span>'
+        ab = action_box(r)
+        cls = ' class="hasab"' if ab else ""
+        body.append(f"<tr{cls}><td>{first}</td><td>{title}</td><td>{tags(r)}</td><td>{market}</td><td>{last}</td></tr>")
+        if ab:
+            body.append(f'<tr class="abrow"><td></td><td colspan="4">{ab}</td></tr>')
+    st.markdown(f'<div class="tcard"><table class="ptable"><thead>{head}</thead><tbody>{"".join(body)}</tbody></table></div>',
+                unsafe_allow_html=True)
+    if pages > 1:
+        c1, c2 = st.columns([5, 1], vertical_alignment="center")
+        c1.caption(f"Showing {(pg - 1) * PAGE_SIZE + 1}–{min(pg * PAGE_SIZE, len(frame))} of {len(frame):,}")
+        c2.number_input("Page", 1, pages, pg, key=f"pg_{key}", label_visibility="collapsed")
+
+
+def csv_export(frame, name, label="Export CSV"):
+    if frame is None or frame.empty:
+        return
+    out = frame.copy()
+    for c in ("sectors", "countries", "regions", "watch"):
+        if c in out:
+            out[c] = out[c].apply(lambda v: ", ".join(v) if isinstance(v, list) else v)
+    cols = [c for c in ["published", "title", "type", "sectors", "countries", "capacity_mw", "capacity_mwh", "deadline",
+                        "publisher", "link", "summary"] if c in out]
+    export_slot.download_button(f"⤓  {label}", out[cols].to_csv(index=False).encode(),
+                                file_name=f"{BRAND.lower()}_{name}_{datetime.now():%Y%m%d}.csv", mime="text/csv",
+                                use_container_width=True)
+
+
+def excel_export(frame, name):
+    if frame is None or frame.empty:
+        return
+    out = frame.copy()
+    for c in ("sectors", "countries", "regions"):
+        out[c] = out[c].apply(", ".join)
+    for c in ("published", "deadline"):
+        out[c] = pd.to_datetime(out[c], utc=True).dt.tz_localize(None)
+    out = out.rename(columns={"deadline": "Bid due", "title": "Solicitation", "sectors": "Technology",
+                              "countries": "Market", "capacity_mw": "MW", "capacity_mwh": "MWh", "publisher": "Source",
+                              "published": "Published", "link": "Link"})
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as xw:
+        out[["Bid due", "Solicitation", "Technology", "Market", "MW", "MWh", "Published", "Source", "Link"]] \
+            .to_excel(xw, index=False, sheet_name="Pipeline")
+        ws = xw.sheets["Pipeline"]
+        for col, width in zip("ABCDEFGHI", [14, 80, 22, 22, 10, 10, 18, 24, 60]):
+            ws.column_dimensions[col].width = width
+    export_slot.download_button("⤓  Pipeline Excel", buf.getvalue(), use_container_width=True,
+                                file_name=f"{BRAND.lower()}_{name}_{datetime.now():%Y%m%d}.xlsx",
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@st.cache_data(ttl=REFRESH_SEC, show_spinner=False, max_entries=24)
+def _report_pdf(ids: tuple, pool_key: tuple, edition: str, kicker: str, tz: str, role: str, _frame, _pool):
+    return build_newspaper(_frame, edition=edition, brand=BRAND, kicker=kicker, pool=_pool, tz=tz, role=role)
+
+
+COUNTRY_TZ = {"India": "Asia/Kolkata", "United States": "America/New_York", "United Kingdom": "Europe/London",
+              "Australia": "Australia/Sydney", "United Arab Emirates": "Asia/Dubai"}
+
+
+def tz_for(country_name=None, edition_name=""):
+    if country_name in COUNTRY_TZ:
+        return COUNTRY_TZ[country_name]
+    for key, tz in [("India", "Asia/Kolkata"), ("Americas", "America/New_York"), ("Europe", "Europe/London")]:
+        if edition_name.startswith(key):
+            return tz
+    return "UTC"
+
+
+def topup_pool(days=30):
+    """Recent stories (same country/regions as the view) used to fill any space left on the last page."""
+    if df_all.empty:
+        return df_all
+    recent = df_all[df_all["published"] >= now - pd.Timedelta(days=days)]
+    if tech != ALL_T:
+        recent = recent[recent["sectors"].apply(lambda v: tech in v)]
+    if not country and not regions:
+        return recent.head(300).assign(_global=False)
+    local = recent[recent["countries"].apply(lambda v: country in v)] if country else \
+        recent[recent["regions"].apply(lambda v: has_any(v, regions))]
+    rest = recent[~recent["id"].isin(local["id"])]
+    return pd.concat([local.head(200).assign(_global=False), rest.head(150).assign(_global=True)], ignore_index=True)
+
+
+def report(frame, section):
+    """Newspaper-format PDF of exactly what is on screen (page + country + filters)."""
+    if frame is None or frame.empty:
+        return
+    where = f"{country} edition" if country else (" / ".join(regions) + " edition" if regions else "Global edition")
+    extra = f" · {tech}" if tech != ALL_T else ""
+    edition = f"{where} · {section}{extra} · {window}"
+    pool = topup_pool()
+    pdf = _report_pdf(tuple(frame["id"]), tuple(pool["id"].head(150)), edition, f"{section} intelligence report",
+                      tz_for(country), viewas, frame.head(400), pool)
+    slug = (country or "global").replace(" ", "_")
+    report_slot.download_button("📰  Report PDF", pdf, mime="application/pdf", use_container_width=True,
+                                file_name=f"Sunstripe_Intel_{section.replace(' & ', '_').replace(' ', '_')}_{slug}_"
+                                          f"{datetime.now():%Y-%m-%d}.pdf", help=f"Intelligence report for this view: executive brief, {role_label(viewas)} take on every story, "
+                                     "regulatory radar, design-stage matrix, action register, tender pipeline")
+
+
+def left_panel(frame, title):
+    """'By market' bars; inside a country view, show the top sources for that country instead."""
+    if country:
+        s = frame["publisher"].value_counts().head(5) if not frame.empty else pd.Series(dtype=int)
+        return hbars(f"Top sources · {esc(country)}", [(k, int(v), str(v)) for k, v in s.items()])
+    return hbars(title, market_counts(frame))
+
+
+def gw_panel(frame):
+    if country and not frame.empty:
+        x = frame[["sectors", "size_mw"]].explode("sectors").groupby("sectors")["size_mw"].sum().div(1000)
+        x = x[x > 0].sort_values(ascending=False).head(5)
+        return hbars(f"Disclosed targets by technology (GW)",
+                     [(k, float(v), f"{v:,.1f}".removesuffix(".0") + " GW") for k, v in x.items()])
+    return hbars("Disclosed targets by market (GW)", market_gw(frame) if not frame.empty else [])
+
+
+def heading(title, sub):
+    st.markdown(f'<div class="h2">{title}</div><div class="h2sub">{sub}</div>', unsafe_allow_html=True)
+
+
+def pick_top(frame, n=3):
+    if frame.empty:
+        return frame
+    age = (now - frame["published"]).dt.total_seconds() / 3600
+    score = frame["size_mw"].clip(upper=5000) / 1000 + frame["type"].isin(["RFP / Tender", "Policy & Regulation"]) * 2 - age / 12
+    picked, seen = [], set()
+    for idx in score.sort_values(ascending=False).index:
+        s = frame.at[idx, "sectors"][0]
+        if s not in seen:
+            picked.append(idx)
+            seen.add(s)
+        if len(picked) == n:
+            break
+    return frame.loc[picked]
+
+
+def top_stories(frame):
+    top = pick_top(frame)
+    if top.empty:
+        return
+    cells = []
+    for i, (_, r) in enumerate(top.iterrows()):
+        big = f'<div class="big">{cap_label(r)}</div>' if r["size_mw"] > 0 else ""
+        summ = f"<p>{esc(trim(r['summary'], 260))}</p>" if i == 0 and isinstance(r["summary"], str) else ""
+        kc = "#FFB547" if i == 0 else RED
+        cells.append(f'<div class="{"lead" if i == 0 else "side"}"><span class="kick" style="background:{kc}22;color:{kc}">'
+                     f'{esc(r["type"])} · {esc(r["sectors"][0])}</span><a href="{esc(r["link"])}" target="_blank">'
+                     f'{esc(r["title"])}</a>{summ}{big}<div class="m">{esc(str(r["publisher"]))} · '
+                     f'{esc(", ".join(r["countries"][:2]))} · {ago(r["published"])}</div></div>')
+    st.markdown(f'<div class="stories">{"".join(cells)}</div>', unsafe_allow_html=True)
+
+
+# ================================================================== pages
+if df_all.empty:
+    st.warning("No data yet — sources are unreachable from this server. See **Sources** for details.")
+
+if page == "Live News":
+    n24 = int((df["published"] >= now - pd.Timedelta(hours=24)).sum()) if not df.empty else 0
+    rfp = of_type("RFP / Tender")
+    kpis([(f"{len(df):,}", "Signals in view", False), (f"{n24:,}", "New in last 24h", True),
+          (gwt(rfp['size_mw'].sum()) if not rfp.empty else "0 GW", "Tendered capacity", False),
+          (f"{len({c for v in df.get('countries', []) for c in v if c != 'Global'})}", "Markets", False),
+          (f"{int(df['watch'].apply(bool).sum()) if not df.empty else 0}", "Watchlist hits", False)])
+    days, hi = by_day(df)
+    overview(left_panel(df, "Signals by market"), stack("Technology coverage", df),
+             columns_chart("Activity · last 7 days", days, hi))
+    top_stories(df)
+    heading("Live news", f"{len(df):,} signals · newest first · select a headline to open the source")
+    csv_export(df, "news")
+    report(df, "Live News")
+    news_table(df, "news")
+
+elif page == "RFPs & Tenders":
+    rfp = of_type("RFP / Tender")
+    if not rfp.empty:
+        dl = rfp["deadline"]
+        is_open = (dl >= now) | (dl.isna() & (rfp["published"] >= now - pd.Timedelta(days=45)))
+        closing = dl.notna() & (dl >= now) & (dl <= now + pd.Timedelta(days=14))
+        n_open, n_close = int(is_open.sum()), int(closing.sum())
+        rfp = {"Open": rfp[is_open], "Closing ≤14d": rfp[closing], "Closed": rfp[~is_open], "All": rfp}[status]
+        rfp = rfp.assign(_d=rfp["deadline"].fillna(pd.Timestamp.max.tz_localize("UTC"))).sort_values(["_d", "published"],
+                                                                                                    ascending=[True, False])
+    else:
+        n_open = n_close = 0
+    kpis([(f"{n_open}", "Open RFPs", False), (f"{n_close}", "Closing ≤14d", True),
+          (gwt(rfp['size_mw'].sum()) if not rfp.empty else "0 GW", "Disclosed target capacity", False),
+          (f"{len({c for v in rfp.get('countries', []) for c in v})}" if not rfp.empty else "0", "Markets", False),
+          (f"{int(rfp['sectors'].apply(lambda v: 'BESS' in v).sum()) if not rfp.empty else 0}", "Storage eligible", False)])
+    months = []
+    if not rfp.empty:
+        start = now.normalize().replace(day=1)
+        for k in range(5):
+            m0 = start + pd.DateOffset(months=k)
+            m1 = m0 + pd.DateOffset(months=1)
+            months.append((m0.strftime("%b"), int(((rfp["deadline"] >= m0) & (rfp["deadline"] < m1)).sum())))
+        months.append(("TBD", int(rfp["deadline"].isna().sum())))
+    overview(gw_panel(rfp),
+             stack("Technology coverage", rfp), columns_chart("Deadlines by month", months or [("—", 0)], 0))
+    heading("RFP pipeline", f"{len(rfp):,} {status.lower() if status != 'All' else ''} opportunities · tenders, RfS, RFPs, "
+                            "EOIs and auctions · select a bid to open the notice")
+    excel_export(rfp, "rfp_pipeline")
+    report(rfp, "RFPs & Tenders")
+    news_table(rfp, "rfp", mode="rfp")
+
+elif page in ("Regulation", "Deals & PPAs"):
+    frame = of_type("Policy & Regulation") if page == "Regulation" else of_type("Deals & Finance", "Projects")
+    n72 = int((frame["published"] >= now - pd.Timedelta(hours=72)).sum()) if not frame.empty else 0
+    label = "Regulatory moves" if page == "Regulation" else "Deals & milestones"
+    kpis([(f"{len(frame):,}", label, False), (f"{n72}", "New in last 72h", True),
+          (gwt(frame['size_mw'].sum()) if not frame.empty else "0 GW", "Disclosed capacity", False),
+          (f"{len({c for v in frame.get('countries', []) for c in v if c != 'Global'})}" if not frame.empty else "0", "Markets", False),
+          (f"{frame['source'].nunique() if not frame.empty else 0}", "Sources", False)])
+    days, hi = by_day(frame)
+    overview(left_panel(frame, f"{label} by market"), stack("Technology coverage", frame),
+             columns_chart("Activity · last 7 days", days, hi))
+    if page == "Regulation":
+        heading("Market regulation & policy", "FERC, CERC, MNRE, state PUCs, Ofgem, EU — interconnection, large-load tariffs, "
+                                              "ALMM, tax credits, duties, auction design and market rules")
+    else:
+        heading("Deals, PPAs & project milestones", "M&A, financing, offtake and PPAs, commissioning and construction")
+    csv_export(frame, page.split()[0].lower())
+    report(frame, page)
+    news_table(frame, page)
+
+elif page == "Stakeholder Intel":
+    SEV_COL = {"High": RED, "Medium": "#F59E0B", "Low": "#A8A29E"}
+    if viewas == "all":
+        frame = df
+
+        @st.cache_data(ttl=REFRESH_SEC, show_spinner=False, max_entries=32)
+        def analyse_all(ids: tuple, _frame):
+            res = {}
+            for _, r in _frame.iterrows():
+                res[r["id"]] = all_perspectives(_item(r))
+            return res
+
+        AP = analyse_all(tuple(frame["id"]), frame) if not frame.empty else {}
+        rfp_frame = frame[frame["type"] == "RFP / Tender"] if not frame.empty else frame
+        rules, arche = {}, {}
+        for _, r in frame.iterrows():
+            for role_, (vs, sev) in AP[r["id"]].items():
+                for name, g, stg, pb in vs:
+                    if pb:
+                        rules.setdefault(pb["id"], {"pb": pb, "items": set()})["items"].add(r["id"])
+        for _, r in rfp_frame.iterrows():
+            for t in match_rfps(r["title"], r["summary"] or ""):
+                arche.setdefault(t["id"], {"t": t, "items": []})["items"].append(r)
+        n_high_any = sum(any(sev == "High" for _, sev in AP[i].values()) for i in AP)
+        kpis([(f"{len(frame):,}", "Items analysed", False), (f"{n_high_any}", "High impact for someone", True),
+              (f"{len(rfp_frame)}", "RFPs & tenders", False), (f"{len(rules)}", "Rules triggered", False),
+              (f"{len(arche)}", "Procurement types", False)])
+
+        st.markdown('<div class="rolecard"><div><div class="kick">All perspectives</div><h3>One headline, eight stakeholders: '
+                    'who is affected, how much, and what each should do</h3><p>Pick a single stakeholder in <b>View as</b> for full '
+                    'detail. Severity: <b style="color:#FF8A7A">H</b> high, <b style="color:#FCD34D">M</b> medium, L low.</p></div></div>',
+                    unsafe_allow_html=True)
+
+        # ---- stakeholder heat map: rules & procurement types x roles
+        if rules or arche:
+            hdr = "".join(f"<th>{ROLE_ICON[k]} {esc(v[0])}</th>" for k, v in ROLES.items())
+            rows_h = ""
+            for k, a in sorted(arche.items(), key=lambda kv: -len(kv[1]["items"])):
+                t = a["t"]
+                cells = ""
+                for role_ in ROLES:
+                    g = t["roles"][role_]
+                    first = next((x for ph in PHASES for x in g["phases"][ph]), "Monitor")
+                    cells += (f'<td class="hm" style="background:{SEV_C[g["severity"]]}1F;border-left:3px solid {SEV_C[g["severity"]]}">'
+                              f'<b>{g["severity"]}</b><span>{esc(first)}</span></td>')
+                rows_h += (f"<tr><td class='pbn'><span class='rfpb'>RFP</span> <b>{esc(t['short'])}</b>"
+                           f"<div class='sm'>{len(a['items'])} tender{'s' if len(a['items']) != 1 else ''}</div></td>{cells}</tr>")
+            for k, a in sorted(rules.items(), key=lambda kv: -len(kv[1]["items"])):
+                pb = a["pb"]
+                cells = ""
+                for role_ in ROLES:
+                    g = pb["roles"][role_]
+                    first = next((x for x in g["actions"] if x and x != "-"), "Monitor")
+                    cells += (f'<td class="hm" style="background:{SEV_C[g["severity"]]}1F;border-left:3px solid {SEV_C[g["severity"]]}">'
+                              f'<b>{g["severity"]}</b><span>{esc(first)}</span></td>')
+                rows_h += (f"<tr><td class='pbn'><span class='rfpb rule'>RULE</span> <b>{esc(pb['short'])}</b>"
+                           f"<div class='sm'>{esc(pb['bodies'])} · {len(a['items'])} item{'s' if len(a['items']) != 1 else ''}</div></td>{cells}</tr>")
+            st.markdown(f'<div class="h2">Stakeholder heat map</div><div class="h2sub">Every procurement type and rule in today\'s '
+                        f'news, and what it means for each stakeholder: impact rating and the first thing to do</div>'
+                        f'<div class="tcard" style="overflow-x:auto"><table class="ptable smx hmx"><thead><tr><th style="width:190px">'
+                        f'Procurement / rule</th>{hdr}</tr></thead><tbody>{rows_h}</tbody></table></div>', unsafe_allow_html=True)
+
+        # ---- RFP lifecycle board
+        if arche:
+            st.markdown('<div class="h2">RFP lifecycle board</div><div class="h2sub">Who does what at each phase, from RFP issue '
+                        'to delivery, for each type of procurement in today\'s tenders</div>', unsafe_allow_html=True)
+            for i, (k, a) in enumerate(sorted(arche.items(), key=lambda kv: -len(kv[1]["items"]))):
+                t = a["t"]
+                with st.expander(f"{t['name']}  ·  {len(a['items'])} tender{'s' if len(a['items']) != 1 else ''} in view", expanded=(i == 0)):
+                    latest = sorted(a["items"], key=lambda x: x["published"], reverse=True)[:3]
+                    st.markdown(f'<div class="what" style="margin-bottom:10px">{esc(t["what"])}</div><div class="sm">Latest: '
+                                + " · ".join(f'<a href="{esc(x["link"])}" target="_blank">{esc(x["title"][:80])}</a>' for x in latest)
+                                + "</div>", unsafe_allow_html=True)
+                    hdr = "".join(f"<th>{ph}</th>" for ph in PHASES)
+                    rows_l = ""
+                    for role_ in ROLES:
+                        g = t["roles"][role_]
+                        cells = "".join("<td>" + ("".join(f"<div class='st'>{esc(x)}</div>" for x in g["phases"][ph]) or "<span class='na'>—</span>")
+                                        + "</td>" for ph in PHASES)
+                        dw = ""
+                        if g["deliver"]:
+                            dw += f"<div class='sm'><b>Deliver:</b> {esc(' · '.join(g['deliver']))}</div>"
+                        if g["watch"]:
+                            dw += f"<div class='sm' style='color:#B8241B'><b>Watch:</b> {esc(' · '.join(g['watch']))}</div>"
+                        rows_l += (f"<tr><td class='pbn'><b>{ROLE_ICON[role_]} {esc(ROLES[role_][0])}</b> "
+                                   f"<span class='sev' style='background:{SEV_C[g['severity']]}'>{g['severity']}</span>"
+                                   f"<div class='sm' style='margin-top:6px'>{esc(g['means'])}</div>{dw}</td>{cells}</tr>")
+                    st.markdown(f'<div class="tcard" style="overflow-x:auto"><table class="ptable smx"><thead><tr><th style="width:260px">'
+                                f'Stakeholder</th>{hdr}</tr></thead><tbody>{rows_l}</tbody></table></div>', unsafe_allow_html=True)
+
+        # ---- impact cards with all-perspective grid
+        heading("Impact briefs · all perspectives", f"{len(frame):,} items · tenders and rule-driven items first")
+        if frame.empty:
+            st.info("Nothing in view. Widen the timing or clear a filter.")
+        else:
+            frame = frame.assign(_k=frame["id"].map(lambda i: (max(SEV_ORDER[s_] for _, s_ in AP[i].values()))),
+                                 _t=frame["type"].eq("RFP / Tender"))
+            frame = frame.sort_values(["_t", "_k", "published"], ascending=[False, False, False])
+            IP = 12
+            pages_n = max(1, -(-len(frame) // IP))
+            pg = min(st.session_state.get("pg_intel_all", 1), pages_n)
+            cards = []
+            for _, r in frame.iloc[(pg - 1) * IP: pg * IP].iterrows():
+                cards.append(f'<div class="icard" style="border-left-color:{RED if r["type"] == "RFP / Tender" else "#141414"}">'
+                             f'<div class="dline">{r["published"]:%a %d %b %Y · %H:%M} UTC · {esc(str(r["publisher"]))}</div>'
+                             f'<a class="tt" href="{esc(r["link"])}" target="_blank">{esc(r["title"])}</a>'
+                             f'<div class="sm">{tags(r)} <span style="color:#6B6F76">📍 {esc(", ".join(r["countries"][:3]))}</span></div>'
+                             f'{action_box(r)}</div>')
+            st.markdown("".join(cards), unsafe_allow_html=True)
+            if pages_n > 1:
+                c1, c2 = st.columns([5, 1], vertical_alignment="center")
+                c1.caption(f"Showing {(pg - 1) * IP + 1}–{min(pg * IP, len(frame))} of {len(frame):,}")
+                c2.number_input("Page", 1, pages_n, pg, key="pg_intel_all", label_visibility="collapsed")
+            reg_rows = []
+            for _, r in frame.iterrows():
+                for role_, (vs, sev) in AP[r["id"]].items():
+                    for name, g, stg, pb in vs:
+                        if "rfp" in g:
+                            for ph in PHASES:
+                                for a_ in g["role_rfp"]["phases"][ph]:
+                                    reg_rows.append({"published_utc": r["published"].tz_convert(None), "headline": r["title"], "link": r["link"],
+                                                     "stakeholder": ROLES[role_][0], "source": g["rfp"]["short"], "phase": ph,
+                                                     "severity": g["severity"], "action": a_, "owner": "", "due": "", "status": "Open"})
+                        else:
+                            for a_ in g["actions"]:
+                                if a_ and a_ != "-" and (pb or sev != "Low"):
+                                    reg_rows.append({"published_utc": r["published"].tz_convert(None), "headline": r["title"], "link": r["link"],
+                                                     "stakeholder": ROLES[role_][0], "source": pb["short"] if pb else name, "phase": "",
+                                                     "severity": g["severity"], "action": a_, "owner": "", "due": "", "status": "Open"})
+            if reg_rows:
+                export_slot.download_button("⤓  Action register", pd.DataFrame(reg_rows).to_csv(index=False).encode(),
+                                            file_name=f"Sunstripe_Intel_action_register_all_{datetime.now():%Y%m%d}.csv",
+                                            mime="text/csv", use_container_width=True)
+    else:
+        role = viewas                       # perspective comes from the "View as" selector in the filter bar
+        rname, rdesc = ROLES[role]
+        frame = df
+
+        @st.cache_data(ttl=REFRESH_SEC, show_spinner=False, max_entries=64)
+        def analyse(ids: tuple, role: str, _frame):
+            rows = []
+            for _, r in _frame.iterrows():
+                views = perspective({"title": r["title"], "summary": r["summary"], "type": r["type"], "sectors": r["sectors"]}, role)
+                rows.append({"id": r["id"], "views": views, "sev": severity_of(views),
+                             "pbs": [v[3]["id"] for v in views if v[3]], "reg": any(v[3] for v in views)})
+            return rows
+
+        rows = analyse(tuple(frame["id"]), role, frame) if not frame.empty else []
+        by_id = {r["id"]: r for r in rows}
+        if rows:
+            frame = frame.assign(_sev=frame["id"].map(lambda i: SEV_ORDER[by_id[i]["sev"]]),
+                                 _reg=frame["id"].map(lambda i: by_id[i]["reg"]))
+            frame = frame.sort_values(["_reg", "_sev", "published"], ascending=[False, False, False])
+        n_high = sum(r["sev"] == "High" for r in rows)
+        n_reg = sum(r["reg"] for r in rows)
+        active = {}
+        for r in rows:
+            for pid in r["pbs"]:
+                active[pid] = active.get(pid, 0) + 1
+        n_actions = sum(len(v[1]["actions"]) for r in rows for v in r["views"] if r["reg"])
+        kpis([(f"{len(rows):,}", "Items analysed", False), (f"{n_high}", f"High impact · {rname}", True),
+              (f"{n_reg}", "Regulatory / rule triggers", False), (f"{len(active)}", "Playbooks active", False),
+              (f"{n_actions}", "Recommended actions", False)])
+
+        pb_by_id = {pb["id"]: pb for pb in PLAYBOOKS}
+        radar = sorted(active.items(), key=lambda kv: -kv[1])[:5]
+        left = hbars("Regulatory radar", [(pb_by_id[k]["short"], v, str(v)) for k, v in radar])
+        sev_counts = {s: sum(r["sev"] == s for r in rows) for s in ["High", "Medium", "Low"]}
+        tot = sum(sev_counts.values()) or 1
+        segs = "".join(f'<div style="flex:{v};background:{SEV_COL[k]}">{v if v / tot > .05 else ""}</div>'
+                       for k, v in sev_counts.items() if v)
+        leg = "".join(f'<span><i style="background:{SEV_COL[k]}"></i>{k}</span>' for k in sev_counts)
+        mid = f'<div><h6>Impact on {esc(rname)}</h6><div class="stack">{segs}</div><div class="legend">{leg}</div></div>'
+        if role == "engineering":
+            stage_n = [(s.split()[0], sum(1 for k in active if pb_by_id[k]["stages"].get(s))) for s in STAGES]
+            right = columns_chart("Design stages affected", stage_n, hi=1)
+        else:
+            tech_n = [(t if t != "Data Center" else "DC", int(frame["sectors"].apply(lambda v, t=t: t in v).sum()) if not frame.empty else 0)
+                      for t in ["Solar", "BESS", "Wind", "Data Center"]]
+            right = columns_chart("Items by technology", tech_n, hi=0)
+        overview(left, mid, right)
+
+        st.markdown(f'<div class="rolecard"><div><div class="kick" style="background:{RED}14;color:{RED}">{esc(rname)} view</div>'
+                    f'<h3>How today\'s news changes the work of {"an" if rname[0] in "AEIOU" else "a"} {esc(rname.lower())}</h3><p>{esc(rdesc)}. Guidance comes from '
+                    f'curated playbooks written from standard industry practice; always confirm against the source order, '
+                    f'standard or notification.</p></div></div>', unsafe_allow_html=True)
+
+        if role == "engineering" and active:
+            head = "".join(f"<th>{s}</th>" for s in STAGES)
+            body = ""
+            for k, n in sorted(active.items(), key=lambda kv: -kv[1]):
+                pb = pb_by_id[k]
+                cells = "".join("<td>" + ("".join(f"<div class='st'>{esc(x)}</div>" for x in pb["stages"].get(s, [])) or "<span class='na'>—</span>")
+                                + "</td>" for s in STAGES)
+                body += (f"<tr><td class='pbn'><b>{esc(pb['name'])}</b><div class='sm'>{esc(pb['bodies'])} · {n} item"
+                         f"{'s' if n != 1 else ''}</div></td>{cells}</tr>")
+            st.markdown(f'<div class="h2">Design-stage action matrix · {esc(BRAND)}</div><div class="h2sub">What changes in each '
+                        f'deliverable, from 10% concept to Issued for Construction, for the rules active in today\'s news</div>'
+                        f'<div class="tcard"><table class="ptable smx"><thead><tr><th style="width:230px">Rule / playbook</th>{head}'
+                        f'</tr></thead><tbody>{body}</tbody></table></div>', unsafe_allow_html=True)
+
+        heading("Impact briefs", f"{len(rows):,} items · rule-driven items first, then by impact and recency")
+        if frame.empty:
+            st.info("Nothing in view. Widen the timing, change the technology focus or clear a filter.")
+        else:
+            IP = 12
+            pages_n = max(1, -(-len(frame) // IP))
+            pg = min(st.session_state.get("pg_intel", 1), pages_n)
+            cards = []
+            for _, r in frame.iloc[(pg - 1) * IP: pg * IP].iterrows():
+                info = by_id[r["id"]]
+                blocks = ""
+                for name, g, stages, pb in info["views"]:
+                    if "rfp" in g:
+                        blocks += (f'<div class="blk"><span class="pbb">{esc(g["rfp"]["name"])}</span>'
+                                   f'<span class="sev" style="background:{SEV_COL[g["severity"]]}">{g["severity"]}</span>'
+                                   f'<div class="what">{esc(g["rfp"]["what"])}</div><div class="imp"><b>What it means:</b> '
+                                   f'{esc(g["impact"])}</div>{rfp_strip(g)}</div>')
+                        continue
+                    badge = (f'<span class="pbb">{esc(name)}</span><span class="bod">{esc(pb["bodies"])}</span>' if pb
+                             else f'<span class="pbb gen">{esc(name)}</span>')
+                    acts = "".join(f"<li>{esc(a)}</li>" for a in g["actions"] if a and a != "-")
+                    stage_html = ""
+                    if role == "engineering" and any(stages.get(s) for s in STAGES):
+                        stage_html = '<div class="stg">' + "".join(
+                            f'<div class="{"on" if stages.get(s) else ""}"><b>{s.split()[0]}</b>'
+                            + "".join(f"<span>{esc(x)}</span>" for x in stages.get(s, [])) + "</div>" for s in STAGES) + "</div>"
+                    what = f'<div class="what">{esc(pb["what"])}</div>' if pb else ""
+                    blocks += (f'<div class="blk">{badge}<span class="sev" style="background:{SEV_COL[g["severity"]]}">{g["severity"]}</span>'
+                               f'{what}<div class="imp"><b>Impact:</b> {esc(g["impact"])}</div>'
+                               f'{f"<ul class=acts>{acts}</ul>" if acts else ""}{stage_html}</div>')
+                sevc = SEV_COL[info["sev"]]
+                cards.append(f'<div class="icard" style="border-left-color:{sevc}"><div class="ihead"><div>'
+                             f'<div class="dline">{r["published"]:%a %d %b %Y · %H:%M} UTC · {esc(str(r["publisher"]))}</div>'
+                             f'<a class="tt" href="{esc(r["link"])}" target="_blank">{esc(r["title"])}</a>'
+                             f'<div class="sm">{tags(r)} <span style="color:#6B6F76">📍 {esc(", ".join(r["countries"][:3]))}</span></div>'
+                             f'</div><span class="sevbig" style="color:{sevc};border-color:{sevc}">{info["sev"]} impact</span></div>'
+                             f'{blocks}</div>')
+            st.markdown("".join(cards), unsafe_allow_html=True)
+            if pages_n > 1:
+                c1, c2 = st.columns([5, 1], vertical_alignment="center")
+                c1.caption(f"Showing {(pg - 1) * IP + 1}–{min(pg * IP, len(frame))} of {len(frame):,}")
+                c2.number_input("Page", 1, pages_n, pg, key="pg_intel", label_visibility="collapsed")
+
+            # action register export
+            reg_rows = []
+            for _, r in frame.iterrows():
+                for name, g, stages, pb in by_id[r["id"]]["views"]:
+                    for a in g["actions"]:
+                        if a and a != "-":
+                            reg_rows.append({"published_utc": r["published"].tz_localize(None) if r["published"].tzinfo is None
+                                             else r["published"].tz_convert(None), "headline": r["title"], "link": r["link"],
+                                             "perspective": rname, "playbook": name, "severity": g["severity"], "action": a,
+                                             "owner": "", "due": "", "status": "Open"})
+            if reg_rows:
+                export_slot.download_button("⤓  Action register", pd.DataFrame(reg_rows).to_csv(index=False).encode(),
+                                            file_name=f"Sunstripe_Intel_action_register_{role}_{datetime.now():%Y%m%d}.csv",
+                                            mime="text/csv", use_container_width=True)
+
+        # ---- optional AI deep-dive
+        api_key = _secret("ANTHROPIC_API_KEY")
+        st.markdown('<div class="h2">AI deep-dive</div><div class="h2sub">A tailored brief for one item, written for the '
+                    f'selected perspective{" and " + esc(BRAND) + "&#39;s design stages" if role == "engineering" else ""}</div>',
+                    unsafe_allow_html=True)
+        if not api_key:
+            st.info("Add `ANTHROPIC_API_KEY` in **Manage app → Settings → Secrets** to enable AI deep-dives. "
+                    "The playbook guidance above works without it.")
+        elif not frame.empty:
+            @st.cache_data(ttl=86400, show_spinner=False)
+            def ai_brief(item_id: str, role: str, title: str, summary: str, source: str, when: str, context: str):
+                model = _secret("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+                firm = (f"The reader works at {BRAND}, an engineering firm delivering design and engineering services at "
+                        "10%, 30%, 60%, 90% and IFC (Issued for Construction) stages for utility-scale solar, BESS, wind and "
+                        "large-load projects.") if role == "engineering" else f"The reader is a {ROLES[role][0]}."
+                prompt = (f"{firm}\n\nNews item ({when}, {source}):\nTitle: {title}\nSummary: {summary}\n\nRelevant playbook context:\n"
+                          f"{context}\n\nWrite a concise brief with these headings: What changed; Who is affected; Impact on "
+                          f"{ROLES[role][0]}; Actions (now / next 30 days / next 90 days)"
+                          + ("; Impact by design stage (10%, 30%, 60%, 90%, IFC)" if role == "engineering" else "")
+                          + "; Open questions to verify. Use standard industry engineering practice. Be specific and practical. "
+                            "Do not invent docket numbers, dates or thresholds; say what must be confirmed in the source.")
+                resp = requests.post("https://api.anthropic.com/v1/messages", timeout=90, headers={
+                    "x-api-key": api_key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+                    json={"model": model, "max_tokens": 1400, "messages": [{"role": "user", "content": prompt}]})
+                resp.raise_for_status()
+                return "".join(b.get("text", "") for b in resp.json().get("content", []))
+
+            opts = list(frame["id"].head(60))
+            titles = dict(zip(frame["id"], frame["title"]))
+            pick = st.selectbox("Item", opts, format_func=lambda i: titles[i][:120], key="ai_item")
+            if st.button("✨  Generate brief", type="primary"):
+                r = frame[frame["id"] == pick].iloc[0]
+                ctx = "\n".join(f"- {n}: {g['impact']} Actions: {'; '.join(g['actions'])}" for n, g, _, _ in by_id[pick]["views"])
+                try:
+                    with st.spinner("Writing the brief…"):
+                        st.markdown(ai_brief(pick, role, r["title"], r["summary"] or "", str(r["publisher"]),
+                                             f"{r['published']:%d %b %Y %H:%M} UTC", ctx))
+                except Exception as ex:  # noqa: BLE001
+                    st.error(f"AI brief unavailable: {ex}")
+
+        # ---- playbook library
+        with st.expander(f"Playbook library: all {len(PLAYBOOKS)} rules and market signals tracked, from the {rname.lower()} view"):
+            for pb in PLAYBOOKS:
+                if tech != ALL_T and tech not in pb["sectors"]:
+                    continue
+                g = pb["roles"][role]
+                acts = "".join(f"<li>{esc(a)}</li>" for a in g["actions"] if a != "-")
+                st.markdown(f'<div class="blk lib"><span class="pbb">{esc(pb["name"])}</span><span class="bod">{esc(pb["bodies"])} · '
+                            f'{esc(pb["jurisdiction"])}</span><span class="sev" style="background:{SEV_COL[g["severity"]]}">'
+                            f'{g["severity"]}</span><div class="what">{esc(pb["what"])}</div><div class="imp"><b>Impact:</b> '
+                            f'{esc(g["impact"])}</div><ul class="acts">{acts}</ul></div>', unsafe_allow_html=True)
+
+elif page == "Analytics":
+    _PF = FONT_STACK.replace("'", "")
+    MONO = {**SECTOR_COLORS}
+
+    def styled(fig, height=360, **kw):
+        fig.update_layout(font=dict(family=_PF, color=INK, size=13), plot_bgcolor="#fff", paper_bgcolor="#fff",
+                          margin=dict(l=14, r=14, t=56, b=14),
+                          legend=dict(orientation="h", y=-0.15, x=0, title=None, font=dict(color=INK, size=13, family=_PF)),
+                          title=dict(font=dict(size=13, color=INK, family=_PF), x=0.01, xanchor="left"),
+                          hoverlabel=dict(font=dict(family=_PF, color=INK), bgcolor="#fff"))
+        fig.update_xaxes(showgrid=False, linecolor="#C9C6C0", title=None, tickfont=dict(color=INK, size=12.5))
+        fig.update_yaxes(gridcolor="#EFEDE9", zeroline=False, title=None, tickfont=dict(color=INK, size=12.5))
+        fig.update_layout(height=height, **kw)
+        return fig
+
+    def up(t):
+        return t.upper()
+
+    if df.empty:
+        st.info("No data in the current filter window.")
+    else:
+        report(df, "Market Analytics")
+        kpis([(f"{len(df):,}", "Signals", False), (f"{len(of_type('RFP / Tender')):,}", "RFPs & tenders", True),
+              (f"{len(of_type('Policy & Regulation')):,}", "Regulatory moves", False),
+              (f"{len(of_type('Deals & Finance')):,}", "Deals", False),
+              (f"{df['publisher'].nunique()}", "Publishers", False)])
+        st.write("")
+        sx = df[["id", "published", "sectors"]].explode("sectors").rename(columns={"sectors": "sector"})
+        span = (df["published"].max() - df["published"].min()).total_seconds() / 86400
+        sx["t"] = sx["published"].dt.tz_convert(None).dt.floor("D" if span >= 4 else "6h")
+        vol = sx.groupby(["t", "sector"]).size().reset_index(name="items")
+        fig = px.bar(vol, x="t", y="items", color="sector", color_discrete_map=MONO, title=up("Signal volume by technology"))
+        st.plotly_chart(styled(fig, bargap=.25), use_container_width=True)
+
+        c1, c2 = st.columns(2)
+        cx = df[["id", "countries"]].explode("countries").rename(columns={"countries": "country"})
+        cx = cx[cx["country"] != "Global"].groupby("country").size().reset_index(name="items")
+        if not cx.empty:
+            fig = px.choropleth(cx, locations="country", locationmode="country names", color="items",
+                                color_continuous_scale=["#FDECEA", "#F5A39B", RED, "#7F1010"], title=up("Where the activity is"))
+            c1.plotly_chart(styled(fig, 420, coloraxis_showscale=False,
+                                   geo=dict(showframe=False, showcoastlines=False, projection_type="natural earth",
+                                            landcolor="#F3F4F6", showland=True)), use_container_width=True)
+            top = cx.nlargest(12, "items").sort_values("items")
+            fig = px.bar(top, x="items", y="country", orientation="h", text="items", title=up("Top markets"),
+                         color_discrete_sequence=[INK])
+            fig.update_traces(textposition="outside", cliponaxis=False)
+            c2.plotly_chart(styled(fig, 420), use_container_width=True)
+
+        c3, c4 = st.columns(2)
+        rf = of_type("RFP / Tender")
+        if not rf.empty:
+            pipe = rf[rf["size_mw"] > 0].assign(sector=lambda d: d["sectors"].str[0])
+            if not pipe.empty:
+                fig = px.scatter(pipe, x="published", y="size_mw", size="size_mw", color="sector", size_max=40, log_y=True,
+                                 color_discrete_map=MONO, hover_name="title", title=up("Tender pipeline · size (MW/MWh) vs date"))
+                fig.update_traces(marker=dict(opacity=.85, line=dict(width=1, color="#fff")))
+                c3.plotly_chart(styled(fig, 400), use_container_width=True)
+        mix = df.groupby("type").size().reset_index(name="items")
+        fig = px.pie(mix, names="type", values="items", hole=.65, color="type", color_discrete_map=TYPE_COLORS,
+                     title=up("Content mix"))
+        fig.update_traces(marker=dict(line=dict(color="#fff", width=2)))
+        c4.plotly_chart(styled(fig, 400), use_container_width=True)
+
+        tm = df[["id", "countries", "sectors"]].explode("countries").explode("sectors")
+        tm["region"] = tm["countries"].map(lambda c: REGION_OF.get(c, "Global"))
+        c5, c6 = st.columns(2)
+        tmc = tm.groupby(["region", "countries", "sectors"]).size().reset_index(name="items")
+        fig = px.treemap(tmc, path=[px.Constant("World"), "region", "countries", "sectors"], values="items", color="sectors",
+                         color_discrete_map={**MONO, "(?)": "#E5E7EB"}, title=up("Activity map · region → market → technology"))
+        fig.update_traces(root_color="#F9FAFB")
+        c5.plotly_chart(styled(fig, 460, margin=dict(l=6, r=6, t=56, b=6)), use_container_width=True)
+        hm = tm.pivot_table(index="sectors", columns="region", values="id", aggfunc="count", fill_value=0)
+        fig = px.imshow(hm, text_auto=True, aspect="auto", title=up("Heat map · technology × region"),
+                        color_continuous_scale=["#FFFFFF", "#F8C9C4", RED, "#7F1010"])
+        c6.plotly_chart(styled(fig, 460, coloraxis_showscale=False), use_container_width=True)
+
+elif page == "Newspaper":
+    EDITIONS = {"Global Edition": None, "India Edition": ["South Asia"], "Americas Edition": ["North America", "Latin America"],
+                "Europe Edition": ["Europe"], "Asia-Pacific Edition": ["East Asia", "Southeast Asia", "Oceania"],
+                "Middle East & Africa Edition": ["Middle East", "Africa", "Central Asia"]}
+    PERIODS = {"Last 24 hours": 1, "Last 48 hours": 2, "Last 7 days": 7}
+    heading("Build today's edition", "Pick an edition and period. The PDF updates automatically as new stories arrive.")
+    e1, e2, e3, e4 = st.columns([1.3, 1, 1, 1.2], vertical_alignment="bottom")
+    if country:                                   # the selected country gets its own edition, listed first
+        EDITIONS = {f"{country} Edition": ("country", country), **EDITIONS}
+    edition = e1.selectbox("Edition", list(EDITIONS),
+                           format_func=lambda e: f"{flag(country)}  {e}" if country and e.startswith(country) else e)
+    period = e2.selectbox("Covering", list(PERIODS))
+    per_section = e3.slider("Max stories per section", 4, 30, 15)
+    with_intel = st.toggle(f"Add {role_label(viewas)} intelligence: executive brief, take on every story, regulatory radar, "
+                           "design-stage matrix, action register and tender pipeline", value=True, key="with_intel")
+    paper_df = df_all[df_all["published"] >= now - pd.Timedelta(days=PERIODS[period])] if not df_all.empty else df_all
+    sel = EDITIONS[edition]
+    if tech != ALL_T and not paper_df.empty:
+        paper_df = paper_df[paper_df["sectors"].apply(lambda v: tech in v)]
+    if sel and not paper_df.empty:
+        if isinstance(sel, tuple):
+            paper_df = paper_df[paper_df["countries"].apply(lambda v: sel[1] in v)]
+        else:
+            paper_df = paper_df[paper_df["regions"].apply(lambda v: has_any(v, sel) or v == ["Global"])]
+
+    @st.cache_data(ttl=REFRESH_SEC, show_spinner=False)
+    def make_pdf(ids: tuple, pool_key: tuple, edition: str, per: int, tz: str, role, _frame, _pool):
+        return build_newspaper(_frame, edition=edition, brand=BRAND, max_per_section=per, pool=_pool, tz=tz, role=role)
+
+    if paper_df.empty:
+        st.info("No stories for this edition and period yet.")
+    else:
+        with st.spinner("Typesetting today's edition…"):
+            recent = df_all[df_all["published"] >= now - pd.Timedelta(days=30)]
+            if tech != ALL_T:
+                recent = recent[recent["sectors"].apply(lambda v: tech in v)]
+            if sel and isinstance(sel, tuple):
+                local = recent[recent["countries"].apply(lambda v: sel[1] in v)]
+            elif sel:
+                local = recent[recent["regions"].apply(lambda v: has_any(v, sel))]
+            else:
+                local = recent
+            rest = recent[~recent["id"].isin(local["id"])]
+            pool = pd.concat([local.head(200).assign(_global=False), rest.head(150).assign(_global=True)],
+                             ignore_index=True)
+            pdf = make_pdf(tuple(paper_df["id"]), tuple(pool["id"].head(150)),
+                           edition + (f" · {tech}" if tech != ALL_T else ""), per_section,
+                           tz_for(sel[1] if isinstance(sel, tuple) else None, edition),
+                           viewas if with_intel else None, paper_df, pool)
+        e4.download_button("⤓  Download today's edition (PDF)", pdf, type="primary", use_container_width=True,
+                           file_name=f"{BRAND}_Energy_Daily_{edition.split()[0]}_{datetime.now():%Y-%m-%d}.pdf",
+                           mime="application/pdf")
+        # on-screen front page preview
+        lead = pick_top(paper_df.assign(size_mw=paper_df[["capacity_mw", "capacity_mwh"]].max(axis=1)), 1)
+        lr = lead.iloc[0]
+        rest = paper_df[paper_df["id"] != lr["id"]]
+        cols_html = ""
+        for key, label in [("RFP / Tender", "TENDER WATCH"), ("Solar", "SOLAR"), ("BESS", "STORAGE")]:
+            sub = rest[rest["type"] == key] if key == "RFP / Tender" else rest[rest["sectors"].apply(lambda v, k=key: k in v)]
+            items = "".join(f'<h5><a href="{esc(r.link)}" target="_blank" style="color:#111;text-decoration:none">{esc(r.title)}</a></h5>'
+                            f'<p>{esc(trim(r.summary, 170))}</p>' for r in sub.head(3).itertuples())
+            cols_html += f'<div><span class="sh">{label}</span>{items or "<p>No stories.</p>"}</div>'
+        st.markdown(
+            f'<div class="paper"><div class="mt">{BRAND}</div><div class="ms">THE ENERGY DAILY</div>'
+            f'<div class="dl"><span>Vol. 1 · {datetime.now():%A, %d %B %Y}</span><span>{edition}</span>'
+            f'<span>{len(paper_df)} stories</span></div>'
+            f'<div class="lead">{esc(lr["title"])}</div><div class="deck">{esc(trim(lr["summary"], 260))}</div>'
+            f'<div class="cols3">{cols_html}</div></div>', unsafe_allow_html=True)
+        st.caption("Preview of the front page. The PDF is an A3 broadsheet: every story carries the date and hour it was "
+                   "published (IST for India, ET for the Americas, UK time for Europe, otherwise UTC), and every page is "
+                   "filled edge to edge; any space left after the edition's stories is topped up with the latest wire stories.")
+
+elif page == "Sources":
+    heading("Feed status", f"{sum(s['ok'] for s in statuses)}/{len(statuses)} sources online · last fetch "
+                             f"{datetime.fromtimestamp(loaded_at, tz=timezone.utc):%d %b %Y %H:%M} UTC · "
+                             f"archive holds {len(df_all):,} de-duplicated items")
+    health = pd.DataFrame(statuses).sort_values(["ok", "source"])
+    health["status"] = health["ok"].map({True: "● Online", False: "● Unreachable"})
+    st.dataframe(health[["status", "source", "kind", "items", "via", "seconds", "error"]], hide_index=True,
+                 use_container_width=True, height=560,
+                 column_config={"via": "Fetched via", "seconds": st.column_config.NumberColumn("Latency (s)")})
+    st.markdown("**Portals without an open feed** (covered through public announcements):")
+    for k_, v_ in UNSUPPORTED_DIRECT.items():
+        st.markdown(f"- **{k_}** — {v_}")
