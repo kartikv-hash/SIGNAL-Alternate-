@@ -945,6 +945,19 @@ section.main h1, section.main h2, section.main h3, section.main h4 { color: #111
 .signal-hero-wrap .eyebrow { margin-bottom: 4px !important; }
 .signal-hero-wrap .subtitle { font-size: 14px !important; color: #55515A !important; margin: 0 !important; }
 
+.signal-hero-wrap .subtitle { margin: 0 auto !important; max-width: none !important; text-align: center !important; line-height: 1.5 !important; }
+.signal-hero-wrap { padding: 4px 0 6px; }
+.st-key-signal_side_panel .ss-ai-copy, .st-key-signal_side_panel .ss-ai-description {
+    overflow: visible !important; max-height: none !important; display: block !important; -webkit-line-clamp: unset !important; }
+.st-key-signal_side_panel .ss-ai-hero { align-items: center !important; }
+.st-key-signal_ai_starters { gap: 5px !important; }
+.st-key-signal_ai_starters .stButton button { justify-content: flex-start !important; text-align: left !important; min-height: 32px !important; padding: 5px 10px !important; }
+.st-key-signal_ai_starters .stButton button > div, .st-key-signal_ai_starters .stButton button p { justify-content: flex-start !important; text-align: left !important; width: 100%; }
+.st-key-signal_ai_chat { border: 1px solid #EDE7E3 !important; border-radius: 12px !important; background: #FBF9F7 !important; padding: 8px !important; gap: 6px !important; }
+.st-key-signal_ai_msgs { gap: 6px !important; }
+.st-key-signal_ai_chat [data-testid="stChatInput"] { background: #FFFFFF !important; border-radius: 10px !important; }
+.st-key-signal_ai_chat [data-testid="stChatInput"] textarea { min-height: 36px !important; height: 36px; padding-top: 8px !important; padding-bottom: 8px !important; }
+.st-key-signal_ai_chat [data-testid="stChatInput"] button { width: 30px !important; height: 30px !important; min-width: 30px !important; }
 /* SIGNAL navigation styles are scoped to .st-key-signal_header above so other radio widgets remain unchanged. */
 
 @media (max-width: 768px) {
@@ -2171,7 +2184,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # Page body: SIGNAL workspace (left, main) + Sunstripe AI / register rail (right).
-_main_col, _rail_col = st.columns([3.2, 1], gap="large", vertical_alignment="top")
+_main_col, _rail_col = st.columns([2.7, 1], gap="large", vertical_alignment="top")
 _side_panel = _rail_col.container(key="signal_side_panel")
 # Every following top-level element renders in the main column; rail blocks use `with _side_panel:`.
 _main_col.__enter__()
@@ -2260,7 +2273,7 @@ with _side_panel:
         <section class="ss-ai-hero">
           <div class="ss-ai-orb" aria-hidden="true">✦</div>
           <div class="ss-ai-copy">
-            <div class="ss-ai-eyebrow">SUNSTRIPE AI <span>•</span> GROQ AI ANALYST</div>
+            <div class="ss-ai-eyebrow">SUNSTRIPE AI</div>
             <div class="ss-ai-title">Your energy intelligence copilot</div>
             <div class="ss-ai-description">Tell me what you’re working on. I’ll help you explore sites, grid access, power markets and renewable opportunities.</div>
             <div class="ss-ai-tags"><span>☀️ Solar</span><span>🌬️ Wind</span><span>🔋 BESS</span><span>⚡ Grid &amp; nodal</span></div>
@@ -2273,7 +2286,7 @@ with _side_panel:
 
     if "sunstripe_ai_messages" not in st.session_state:
         st.session_state.sunstripe_ai_messages = [
-            {"role": "assistant", "content": "Hi! I’m Sunstripe AI 👋\n\nI can help you evaluate a site, unpack an interconnection issue, research a market, or compare solar, wind and BESS opportunities. What are we exploring today?", "sources": []}
+            {"role": "assistant", "content": "Hi, I’m Sunstripe AI. Ask me about a site, an interconnection issue, a power market, or solar vs wind vs BESS.", "sources": []}
         ]
 
     # Clickable starter prompts feed directly into the same chat pipeline.
@@ -2283,21 +2296,21 @@ with _side_panel:
         ("⚡  Check grid & nodal", "Explain how to assess interconnection and nodal price risk for a renewable or BESS project in the US."),
         ("🌬️  Compare technologies", "Compare solar, wind, and BESS development opportunities for a US project, and tell me what project details you need."),
     ]
-    _starter_cols = st.columns(2, gap="small")
-    for _starter_index, (_starter_label, _starter_prompt) in enumerate(_sunstripe_starters):
-        with _starter_cols[_starter_index % 2]:
+    with st.container(key="signal_ai_starters"):
+        for _starter_index, (_starter_label, _starter_prompt) in enumerate(_sunstripe_starters):
             if st.button(_starter_label, key=f"sunstripe_ai_starter_{_starter_index}", use_container_width=True):
                 st.session_state["sunstripe_ai_pending_prompt"] = _starter_prompt
                 st.rerun()
 
-    with st.container(border=True):
-        for _msg in st.session_state.sunstripe_ai_messages:
-            with st.chat_message(_msg["role"]):
-                st.markdown(_msg["content"])
-                if _msg.get("sources"):
-                    with st.expander(f"🔎 Sources ({len(_msg['sources'])})"):
-                        for _source in _msg["sources"]:
-                            st.markdown(f"- [{_source['title']}]({_source['url']})")
+    with st.container(key="signal_ai_chat"):
+        with st.container(height=230, border=False, key="signal_ai_msgs"):
+            for _msg in st.session_state.sunstripe_ai_messages:
+                with st.chat_message(_msg["role"]):
+                    st.markdown(_msg["content"])
+                    if _msg.get("sources"):
+                        with st.expander(f"🔎 Sources ({len(_msg['sources'])})"):
+                            for _source in _msg["sources"]:
+                                st.markdown(f"- [{_source['title']}]({_source['url']})")
 
         _ai_prompt = st.chat_input(
             "Ask about a site, grid node, BESS opportunity or power market…",
