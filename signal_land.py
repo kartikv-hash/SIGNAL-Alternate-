@@ -479,7 +479,119 @@ STATE_NOTES = {
     "GA": "Georgia: parcels in a Conservation Use (CUVA) covenant carry a breach penalty if converted before the 10-year "
           "covenant ends; check the covenant start year with the county tax assessor.",
     "AL": "Alabama: current-use valued land converted to another use owes a recapture of the tax difference (up to 3 years).",
+    "NM": "New Mexico: much of the land is federal (BLM) or State Trust land rather than private. BLM land needs a "
+          "right-of-way grant (form SF-299 to the BLM field office) with BLM's per-acre rent and capacity fee; State Trust "
+          "land is leased through the New Mexico State Land Office's renewable-energy leasing. In the Permian Basin, oil "
+          "and gas leases, wells, pipelines and split mineral estates are common, so get a mineral and title search early.",
 }
+
+
+# ============================================================
+# LAND OWNERSHIP (federal / state / private), every state, free
+# ============================================================
+
+SMA_LAYER = "https://gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_LimitedScale/MapServer/1"
+SMA_SOURCE = "BLM national Surface Management Agency layer"
+SMA_AGENCY = {
+    "BLM": "Federal - Bureau of Land Management", "USFS": "Federal - Forest Service", "NPS": "Federal - National Park Service",
+    "FWS": "Federal - Fish & Wildlife Service", "BOR": "Federal - Bureau of Reclamation", "BIA": "Tribal / Bureau of Indian Affairs",
+    "DOD": "Federal - Department of Defense", "DOE": "Federal - Department of Energy", "USACE": "Federal - Army Corps of Engineers",
+    "OTHFE": "Federal - other agency", "ST": "State land", "SLB": "State land board / trust land", "LG": "Local government",
+    "PVT": "Private", "PRI": "Private", "UND": "Undetermined", "UNK": "Undetermined",
+}
+SMA_COLOR = {"Federal": "#E0A100", "Tribal": "#8E44AD", "State": "#2F80ED", "Local": "#16A085", "Private": "#1A7F4B",
+             "Undetermined": "#7F8C8D"}
+
+
+def _sma_label(code):
+    c = str(code or "").strip().upper()
+    if c in SMA_AGENCY:
+        return SMA_AGENCY[c]
+    if c.startswith("S"):
+        return f"State land ({c})"
+    return f"Other ({c})" if c else "Undetermined"
+
+
+def _sma_group(label):
+    for g in ("Federal", "Tribal", "State", "Local", "Private", "Undetermined"):
+        if label.startswith(g):
+            return g
+    return "Undetermined"
+
+
+def land_ownership(site):
+    """Acres of the site by surface manager (BLM, Forest Service, State, Tribal, ...). Land that the
+    layer does not map as public is reported as private (the layer leaves most private land blank)."""
+    minx, miny, maxx, maxy = site["bbox"]
+    params = {"where": "1=1", "geometry": f"{minx},{miny},{maxx},{maxy}", "geometryType": "esriGeometryEnvelope",
+              "inSR": "4326", "spatialRel": "esriSpatialRelIntersects", "outSR": "4326", "f": "json",
+              "outFields": "ADMIN_AGENCY_CODE,ADMIN_DEPT_CODE,ADMIN_UNIT_NAME,ADMIN_ST",
+              "returnGeometry": "true", "maxAllowableOffset": "0.00005", "resultRecordCount": "500"}
+    body = None
+    errors = []
+    for p in (params, {k: v for k, v in params.items() if k not in ("maxAllowableOffset", "resultRecordCount")}):
+        try:
+            r = requests.get(SMA_LAYER + "/query", params=p, headers=sg.HEADERS, timeout=45)
+            r.raise_for_status()
+            body = r.json()
+            if "error" in body:
+                errors.append(str(body["error"].get("message")))
+                body = None
+                continue
+            break
+        except Exception as exc:
+            errors.append(str(exc)[:120])
+    if body is None:
+        raise RuntimeError("Land ownership layer unavailable: " + "; ".join(errors[:2]))
+    groups = {}
+    for f in body.get("features") or []:
+        a = f.get("attributes") or {}
+        g = sg._esri_geometry(f.get("geometry"))
+        if not g or not g.get("parts"):
+            continue
+        label = _sma_label(a.get("ADMIN_AGENCY_CODE"))
+        acres = sg.area_in_site_acres(site, g["parts"], samples=60)
+        if acres < 0.05:
+            continue
+        d = groups.setdefault(label, {"label": label, "group": _sma_group(label), "acres": 0.0, "units": set(), "rings": []})
+        d["acres"] += acres
+        if a.get("ADMIN_UNIT_NAME"):
+            d["units"].add(str(a["ADMIN_UNIT_NAME"]).strip())
+        d["rings"].extend(g["parts"])
+    total = site["acres"]
+    public = sum(d["acres"] for d in groups.values() if d["group"] != "Private")
+    mapped_private = sum(d["acres"] for d in groups.values() if d["group"] == "Private")
+    rest = max(total - public - mapped_private, 0.0)
+    if rest >= 0.05:
+        d = groups.setdefault("Private", {"label": "Private", "group": "Private", "acres": 0.0, "units": set(), "rings": []})
+        d["acres"] += rest
+    rows = []
+    for d in sorted(groups.values(), key=lambda d: -d["acres"]):
+        d["acres"] = round(min(d["acres"], total), 1)
+        d["pct"] = round(100 * d["acres"] / total, 1) if total else 0
+        d["units"] = ", ".join(sorted(d["units"]))[:160]
+        d["color"] = SMA_COLOR.get(d["group"], "#7F8C8D")
+        rows.append(d)
+    return {"rows": rows, "source": SMA_SOURCE,
+            "public_pct": round(100 * public / total, 1) if total else 0,
+            "note": "Private acreage is the part of the site not mapped as public land by BLM's layer."}
+
+
+def ownership_guidance(own):
+    tips = []
+    groups = {r["group"]: r for r in own.get("rows", [])}
+    if "Federal" in groups:
+        tips.append("**Federal land:** a BLM (or other agency) right-of-way grant is needed instead of a private lease. "
+                    "Start with a pre-application meeting at the local BLM field office, then file form SF-299. "
+                    "Expect NEPA review and BLM's per-acre rent plus a capacity fee.")
+    if "State" in groups:
+        tips.append("**State land:** state trust land is leased through the state land office (for example, the New Mexico "
+                    "State Land Office or the Texas General Land Office), usually by application or competitive bid.")
+    if "Tribal" in groups:
+        tips.append("**Tribal land:** leases need the tribe's consent and Bureau of Indian Affairs approval.")
+    if "Private" in groups:
+        tips.append("**Private land:** find the owners in the parcel list (or the county assessor's records) for option-to-lease or purchase talks.")
+    return tips
 
 
 def county_links(county, state_name):
@@ -508,8 +620,10 @@ def report_section(res):
     c = res["cost"]
     ps = res["parcels"]
     paras = [
-        f"{len(ps)} parcel(s) found on the {res['site']['acres']:,.1f}-acre site from {res['source']}, owned by "
-        f"{len({p.get('owner') for p in ps if p.get('owner')})} owner(s).",
+        (f"{len(ps)} parcel(s) found on the {res['site']['acres']:,.1f}-acre site from {res['source']}, owned by "
+         f"{len({p.get('owner') for p in ps if p.get('owner')})} owner(s).") if ps else
+        (f"No parcel records were available for the {res['site']['acres']:,.1f}-acre site (no parcel source for this state); "
+         "owner names and APNs need a county assessor search or a Parceled lookup."),
     ]
     if c.get("rows"):
         paras.append(f"Indicative land cost for {c['acres']:,.1f} acres: ${c['cost_low']:,.0f} (low, ${c['low']:,.0f}/ac) - "
@@ -519,7 +633,14 @@ def report_section(res):
         paras.append(f"Lease budget at ${res['lease_rate']:,.0f}/acre/year: ${res['lease_rate'] * c['acres']:,.0f} per year.")
     if res.get("state_note"):
         paras.append(res["state_note"])
+    own = res.get("ownership") or {}
+    if own.get("rows"):
+        paras.append("Land ownership: " + "; ".join(f"{r['label']} {r['acres']:,.1f} ac ({r['pct']:.0f}%)" for r in own["rows"])
+                     + f" (source: {own['source']}).")
     tables = [
+        {"title": "Land ownership on the site", "sheet": "L - Ownership",
+         "columns": ["Surface owner / manager", "Acres in site", "% of site", "Managing unit"],
+         "rows": [[r["label"], r["acres"], r["pct"], r.get("units") or ""] for r in own.get("rows", [])]},
         {"title": "Parcels on the site", "sheet": "L - Parcels",
          "columns": ["APN", "Owner", "Acres in site", "Parcel acres", "Land value $", "Total value $", "Land $/acre",
                      "Last sale", "Land use", "Zoning"],
@@ -610,6 +731,82 @@ def _money(v):
     return f"${v:,.0f}" if v else "—"
 
 
+@_cache(ttl=7 * 24 * 3600, show_spinner=False)
+def _cached_ownership(geom_json, bbox, centroid, acres):
+    site = {"geometry": json.loads(geom_json), "bbox": tuple(bbox), "centroid": tuple(centroid), "acres": acres}
+    return land_ownership(site)
+
+
+def _render_ownership(own, site, show_map=True):
+    st.markdown('<div class="section-title">Land ownership on the site</div>', unsafe_allow_html=True)
+    if not own or not own.get("rows"):
+        st.caption("Land ownership could not be loaded from BLM's public layer right now.")
+        return
+    bar = "".join(f'<div title="{html.escape(r["label"])}" style="width:{max(r["pct"], 0.5)}%;background:{r["color"]}"></div>'
+                  for r in own["rows"])
+    legend = " ".join(f'<span style="display:inline-flex;align-items:center;gap:6px;margin:4px 14px 0 0;font-size:13px;color:#111827">'
+                      f'<span style="width:12px;height:12px;border-radius:3px;background:{r["color"]};display:inline-block"></span>'
+                      f'<b>{html.escape(r["label"])}</b>&nbsp;{r["acres"]:,.1f} ac ({r["pct"]:.0f}%)</span>' for r in own["rows"])
+    st.markdown(f'<div style="border:1px solid #E7E0DB;border-radius:10px;padding:12px 16px;background:#FFFDFA;color:#111827;margin:4px 0 10px">'
+                f'<div style="display:flex;height:16px;border-radius:6px;overflow:hidden;margin-bottom:6px">{bar}</div>{legend}</div>',
+                unsafe_allow_html=True)
+    df = pd.DataFrame([{"Surface owner / manager": r["label"], "Acres in site": r["acres"], "% of site": r["pct"],
+                        "Managing unit": r.get("units") or ""} for r in own["rows"]])
+    st.dataframe(df, use_container_width=True, hide_index=True,
+                 column_config={"% of site": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=100)})
+    if show_map and any(r.get("rings") for r in own["rows"]):
+        from streamlit_folium import st_folium
+        import folium
+        lat, lon = site["centroid"]
+        m = folium.Map(location=[lat, lon], zoom_start=14, tiles=None, control_scale=True)
+        folium.TileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+                         attr="Esri World Imagery", name="Satellite").add_to(m)
+        for r in own["rows"]:
+            for ring in r.get("rings") or []:
+                folium.Polygon([(y, x) for x, y in ring], color=r["color"], weight=1, fill=True, fill_color=r["color"],
+                               fill_opacity=0.35, tooltip=r["label"]).add_to(m)
+        folium.GeoJson({"type": "Feature", "geometry": site["geometry"], "properties": {}},
+                       style_function=lambda _: {"color": RED, "weight": 3, "fill": False, "dashArray": "6 4"},
+                       tooltip=f"Site · {site['acres']:,.1f} acres").add_to(m)
+        minx, miny, maxx, maxy = site["bbox"]
+        m.fit_bounds([[miny, minx], [maxy, maxx]])
+        st_folium(m, height=420, use_container_width=True, key="signal_l_own_map", returned_objects=[])
+    st.caption(f"Source: {own['source']}. {own['note']}")
+    for t in ownership_guidance(own):
+        st.markdown(t)
+
+
+def _render_cost(site, parcels, res, nass_key):
+    st.markdown('<div class="section-title">Land cost</div>', unsafe_allow_html=True)
+    l1, l2 = st.columns(2)
+    with l1:
+        override = st.number_input("Your land price ($/acre, optional)", min_value=0, value=0, step=250, key="signal_l_override",
+                                   help="From a broker, a recent comparable or an offer. Leave 0 to use the public benchmarks.")
+    with l2:
+        lease = st.number_input("Lease rate to budget ($/acre/year, optional)", min_value=0, value=0, step=50, key="signal_l_lease")
+    cost = land_cost(site, parcels, res["bench"], res["nass"], override or None)
+    if cost.get("rows"):
+        st.markdown(
+            f'<div style="border:1px solid #E7E0DB;border-left:4px solid {RED};border-radius:10px;padding:12px 16px;'
+            f'background:#FFFDFA;color:#171923;margin:4px 0 10px"><b>Land cost for {cost["acres"]:,.1f} acres:</b> '
+            f'{_money(cost["cost_low"])} (low, ${cost["low"]:,.0f}/ac) · <b>{_money(cost["cost_mid"])}</b> (mid, ${cost["mid"]:,.0f}/ac) · '
+            f'{_money(cost["cost_high"])} (high, ${cost["high"]:,.0f}/ac)'
+            + (f'<br><b>Lease budget:</b> ${lease * cost["acres"]:,.0f} per year at ${lease:,.0f}/acre/year' if lease else "")
+            + '</div>', unsafe_allow_html=True)
+        bdf = pd.DataFrame(cost["rows"], columns=["Benchmark", "$/acre", "Source"])
+        bdf["Cost for site"] = (bdf["$/acre"] * cost["acres"]).round(-3)
+        st.dataframe(bdf, use_container_width=True, hide_index=True,
+                     column_config={"$/acre": st.column_config.NumberColumn(format="$%.0f"),
+                                    "Cost for site": st.column_config.NumberColumn(format="$%.0f")})
+    else:
+        st.caption("No land values yet. Enter a $/acre above, or add a free **NASS_API_KEY** "
+                   "(quickstats.nass.usda.gov/api) in Streamlit Secrets for USDA county and state land values.")
+    for k in ("county_error", "cropland_error", "pasture_error"):
+        if (res.get("nass") or {}).get(k):
+            st.caption(f"USDA NASS {k.split('_')[0]}: {res['nass'][k]}")
+    return cost, lease
+
+
 def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
     from streamlit_folium import st_folium
 
@@ -624,7 +821,7 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
     county = loc.get("county") or ""
     county_full = county if re.search(r"county|parish", county, re.I) else (f"{county} County" if county else "")
     if not state_code:
-        st.info("Run **site due diligence** in S first so the state and county are known.")
+        ui.location_missing_notice(dd)
         return
     key = (api_key or "").strip() or _secret("PARCELED_API_KEY") or _secret("PARCEL_DATA_API_KEY")
     nass_key = _secret("NASS_API_KEY")
@@ -646,8 +843,15 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
 
     res = st.session_state.get("signal_l_result")
     stale = not res or res.get("geom") != site["geometry"] or res.get("enrich") != enrich
-    if st.button("Find parcels and land cost", type="primary", key="signal_l_run") or (stale and (has_state or (key and enrich))):
+    if st.button("Find parcels and land cost", type="primary", key="signal_l_run") or stale:
         parcels, notes, source = [], [], []
+        ownership = None
+        try:
+            with st.spinner("Checking land ownership (federal / state / private)…"):
+                ownership = _cached_ownership(json.dumps(site["geometry"]), list(site["bbox"]), list(site["centroid"]),
+                                              site["acres"])
+        except Exception as exc:
+            notes.append(f"Land ownership: {str(exc)[:140]}")
         if has_state:
             try:
                 with st.spinner("Loading parcels from the statewide parcel layer…"):
@@ -698,7 +902,7 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
             except Exception as exc:
                 notes.append(f"USDA NASS: {str(exc)[:120]}")
         res = {"geom": site["geometry"], "enrich": enrich, "parcels": parcels, "bench": bench, "nass": nass,
-               "notes": notes, "source": " + ".join(source) or "no parcel source"}
+               "notes": notes, "source": " + ".join(source) or "no parcel source", "ownership": ownership}
         st.session_state["signal_l_result"] = res
         zoning = next((p.get("zoning") for p in parcels if p.get("zoning")), None)
         if zoning and dd:
@@ -709,17 +913,30 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
                 pass
 
     if not res or res.get("geom") != site["geometry"]:
-        if not has_state and not key:
-            st.warning("Add **PARCELED_API_KEY** in Streamlit Secrets to look up parcels in this state.")
         return
 
     parcels = res["parcels"]
+    own = res.get("ownership")
     for n in res["notes"]:
         st.caption(f"Note: {n}")
     if not parcels:
-        st.warning("No parcels were returned for this site."
-                   + ("" if key else " The statewide parcel service did not answer and no PARCELED_API_KEY is set, so there "
-                      "was no second source. Try again in a few minutes, or add the Parceled key in Streamlit Secrets."))
+        if not has_state and not key:
+            st.info(f"Owner names and APNs need a parcel source. {state_name or 'This state'} has no free statewide parcel "
+                    "layer, so add **PARCELED_API_KEY** in Streamlit Secrets (Manage app → Settings → Secrets) to list "
+                    "every parcel. Land ownership and land cost below work without it.")
+        else:
+            st.warning("No parcels were returned for this site. Land ownership and land cost below still apply.")
+        _render_ownership(own, site)
+        cost, lease = _render_cost(site, [], res, nass_key)
+        result = dict(res, site=site, cost=cost, owners={}, lease_rate=lease or None, state_note=STATE_NOTES.get(state_code, ""))
+        if STATE_NOTES.get(state_code):
+            st.info(STATE_NOTES[state_code])
+        st.markdown(" · ".join(f"[{t}]({u})" for t, u in county_links(county_full, state_name)))
+        try:
+            ui.set_extra_section("L", report_section(result))
+            st.caption("Added to the site report and Excel workbook (rebuild the exports in **S** to include it).")
+        except Exception as exc:
+            st.caption(f"Report section not updated: {exc}")
         return
 
     # ---------- land cost ----------
@@ -757,6 +974,7 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
 
     st_folium(_map(site, parcels), height=520, use_container_width=True, key="signal_l_map", returned_objects=[])
     st.caption(f"Source: {res['source']}. Parcel lines are approximate; a survey sets the legal boundary.")
+    _render_ownership(own, site, show_map=False)
 
     t1, t2, t3, t4, t5 = st.tabs(["Parcels (APN & details)", "Land cost", "Owners & contacts", "How to secure the land", "All parcel fields"])
     with t1:
