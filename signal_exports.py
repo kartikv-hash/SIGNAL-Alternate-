@@ -805,7 +805,7 @@ def build_pdf(dd, extra_sections=None):
             story.append(P(para, body))
             story.append(Spacer(1, 4))
         for tbl in sec.get("tables", []):
-            if tbl.get("pdf") is False:  # workbook-only tables (e.g. hourly prices)
+            if tbl.get("pdf") is False or not tbl.get("rows"):  # workbook-only or empty tables
                 continue
             story.append(P(tbl["title"], h2))
             story.append(table(tbl["columns"], tbl["rows"][:40]))
