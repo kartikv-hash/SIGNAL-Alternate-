@@ -1,4 +1,7 @@
-"""SIGNAL S - Topography & contours from the newest USGS 3DEP lidar for the active site.
+"""SIGNAL S - Topography & contours from the newest public lidar / DEM for the active site.
+
+Elevation sources and the newest-first selection live in signal_elev_sources.py (USGS 3DEP WESM + TNM 1 m tiles +
+image service, NOAA Digital Coast, state programmes such as TxGIO).
 
 Data
   * Elevation: USGS 3DEP bare-earth DEM image service (elevation.nationalmap.gov 3DEPElevation ImageServer).
@@ -166,98 +169,10 @@ def make_projector(epsg, lat, lon):
 
 
 # ============================================================
-# LIDAR METADATA + NEWEST-FIRST DEM
+# NEWEST-FIRST DEM (sources in signal_elev_sources.py)
 # ============================================================
 
-def _date(ms):
-    try:
-        return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).strftime("%Y-%m-%d") if ms else ""
-    except Exception:
-        return ""
-
-
-def lidar_projects(site):
-    """Lidar projects covering the site from the 3DEP index (WESM), newest collection first."""
-    feats, _ = sg.query_layer(LIDAR_INDEX, site["bbox"], 0.0, max_records=200,
-                              out_fields="project,workunit,collect_start,collect_end,ql,dem_gsd_meters,"
-                                         "onemeter_category,lpc_category,lpc_pub_date,horiz_crs,vert_crs,geoid,metadata_link",
-                              extra={"returnGeometry": "true", "maxAllowableOffset": 0.01})
-    out = []
-    for f in feats:
-        a = f["attributes"]
-        out.append({"project": a.get("project") or "", "workunit": a.get("workunit") or "",
-                    "start": _date(a.get("collect_start")), "end": _date(a.get("collect_end")),
-                    "end_ms": a.get("collect_end") or 0, "ql": a.get("ql") or "", "dem_gsd_m": a.get("dem_gsd_meters"),
-                    "one_meter": a.get("onemeter_category") or "", "lpc": a.get("lpc_category") or "",
-                    "published": _date(a.get("lpc_pub_date")), "horiz_crs": a.get("horiz_crs") or "",
-                    "vert_crs": a.get("vert_crs") or "", "geoid": a.get("geoid") or "", "metadata": a.get("metadata_link") or ""})
-    out.sort(key=lambda r: -(r["end_ms"] or 0))
-    return out
-
-
-def dem_catalog(bbox4326):
-    """Primary DEM rasters under the site from the image-service catalogue."""
-    minx, miny, maxx, maxy = bbox4326
-    r = requests.get(DEM_SERVICE + "/query", params={
-        "where": "Category = 1", "geometryType": "esriGeometryEnvelope", "inSR": 4326, "spatialRel": "esriSpatialRelIntersects",
-        "geometry": json.dumps({"xmin": minx, "ymin": miny, "xmax": maxx, "ymax": maxy, "spatialReference": {"wkid": 4326}}),
-        "outFields": "OBJECTID,Name,LowPS,ProductName,AcquisitionDate,title,Source,DEM_Type",
-        "returnGeometry": "false", "f": "json"}, headers=sg.HEADERS, timeout=40)
-    r.raise_for_status()
-    body = r.json()
-    if "error" in body:
-        raise RuntimeError(str(body["error"].get("message")))
-    return [f.get("attributes") or {} for f in body.get("features") or []]
-
-
-def source_groups(catalog, max_groups=4):
-    """Highest-resolution rasters grouped by acquisition date, newest first."""
-    rows = [c for c in catalog if c.get("LowPS")]
-    if not rows:
-        return []
-    best = min(c["LowPS"] for c in rows)
-    rows = [c for c in rows if c["LowPS"] <= best * 1.5]
-    groups = {}
-    for c in rows:
-        groups.setdefault(c.get("AcquisitionDate") or 0, []).append(c)
-    out = []
-    for when in sorted(groups, reverse=True)[:max_groups]:
-        g = groups[when]
-        names = sorted({(c.get("ProductName") or c.get("title") or c.get("Name") or "").strip() for c in g} - {""})
-        out.append({"acquired": _date(when) if when else "date not recorded", "ids": [c["OBJECTID"] for c in g][:50],
-                    "resolution": round(float(best), 2), "products": names[:3]})
-    return out
-
-
-def _read_tiff(content):
-    try:
-        import tifffile
-        return np.asarray(tifffile.imread(io.BytesIO(content)), dtype="float32")
-    except ImportError:
-        from PIL import Image
-        return np.asarray(Image.open(io.BytesIO(content)), dtype="float32")
-
-
-def export_dem(bbox, epsg, width, height, mosaic_rule=None):
-    params = {"bbox": ",".join(f"{v:.3f}" for v in bbox), "bboxSR": epsg, "imageSR": epsg, "size": f"{width},{height}",
-              "format": "tiff", "pixelType": "F32", "noData": NODATA, "noDataInterpretation": "esriNoDataMatchAny",
-              "interpolation": "RSP_BilinearInterpolation", "compression": "None", "f": "image"}
-    if mosaic_rule:
-        params["mosaicRule"] = json.dumps(mosaic_rule)
-    r = requests.post(DEM_SERVICE + "/exportImage", data=params, headers=sg.HEADERS, timeout=120)
-    r.raise_for_status()
-    if "json" in r.headers.get("Content-Type", "") or r.content[:1] == b"{":
-        raise RuntimeError(r.text[:200])
-    z = _read_tiff(r.content)
-    if z.ndim == 3:
-        z = z[..., 0] if z.shape[-1] < z.shape[0] else z[0]
-    z = z.astype("float32")
-    z[(z <= -1000) | (z > 9000)] = np.nan
-    return z
-
-
-def fetch_dem(site, proj, res_m=1.0, buffer_units=100.0):
-    """Newest-first DEM over the site + buffer. Returns grid, extent, pixel size and source coverage."""
+def make_grid(site, proj, res_m=1.0, buffer_units=100.0):
     ring = sg.polygon_rings(site["geometry"])[0]
     xs, ys = proj.fwd([p[0] for p in ring], [p[1] for p in ring])
     px = res_m / proj.unit_m
@@ -266,39 +181,34 @@ def fetch_dem(site, proj, res_m=1.0, buffer_units=100.0):
     while (xmax - xmin) / px > 7800 or (ymax - ymin) / px > 7800:
         px *= 1.5
     w, h = int(math.ceil((xmax - xmin) / px)), int(math.ceil((ymax - ymin) / px))
-    xmax, ymax = xmin + w * px, ymin + h * px
-    bbox = (xmin, ymin, xmax, ymax)
-    notes, used = [], []
-    try:
-        groups = source_groups(dem_catalog(site["bbox"]))
-    except Exception as exc:
-        groups = []
-        notes.append(f"DEM catalogue not readable ({str(exc)[:100]}); used the service's default mosaic.")
-    z = np.full((h, w), np.nan, dtype="float32")
-    src = np.full((h, w), -1, dtype="int8")
-    for gi, g in enumerate(groups):
-        try:
-            part = export_dem(bbox, proj.epsg, w, h, {"mosaicMethod": "esriMosaicLockRaster", "lockRasterIds": g["ids"]})
-        except Exception as exc:
-            notes.append(f"Source acquired {g['acquired']} could not be read ({str(exc)[:80]}).")
-            continue
-        fill = np.isnan(z) & ~np.isnan(part)
-        z[fill] = part[fill]
-        src[fill] = gi
-        used.append(g)
-    if np.isnan(z).any():
-        try:
-            part = export_dem(bbox, proj.epsg, w, h)
-            fill = np.isnan(z) & ~np.isnan(part)
-            z[fill] = part[fill]
-            src[fill] = 99
-            if fill.any():
-                notes.append("Gaps were filled from the service's default mosaic (may be coarser or older).")
-        except Exception as exc:
-            if not used:
-                raise RuntimeError(f"USGS 3DEP elevation service did not return data: {exc}")
-    return {"z_m": z, "src": src, "groups": used, "bbox": bbox, "px": px, "w": w, "h": h, "notes": notes,
+    return {"epsg": proj.epsg, "proj": proj, "bbox": (xmin, ymin, xmin + w * px, ymin + h * px), "px": px, "w": w, "h": h,
             "site_xy": np.column_stack([xs, ys])}
+
+
+def fetch_dem(site, proj, res_m=1.0, buffer_units=100.0, state_code=None, cands=None, status=None, progress=None):
+    """Newest-first DEM over the site + buffer from every source, harmonised to metres NAVD88."""
+    import signal_elev_sources as es
+    grid = make_grid(site, proj, res_m, buffer_units)
+    inside, buffered, cx, cy = site_masks(grid, buffer_units)
+    notes = []
+    if cands is None:
+        cands, status = es.find_candidates(site, state_code)
+    status = list(status or [])
+    ref = None
+    try:
+        if progress:
+            progress("Reading the USGS 3DEP seamless reference…")
+        ref = es.fetch_image_service(DEM_SERVICE, grid)
+        status.append(("USGS 3DEP seamless mosaic (reference / gap fill)", "OK"))
+    except Exception as exc:
+        status.append(("USGS 3DEP seamless mosaic (reference / gap fill)", f"Unavailable: {str(exc)[:90]}"))
+        notes.append("The USGS seamless reference was unavailable, so units / datum of other sources could not be checked.")
+    z, src, log = es.stack_newest_first(cands, grid, inside, ref=ref, progress=progress)
+    if np.isnan(z[inside]).all():
+        raise RuntimeError("No elevation source returned data for this site. Source status: "
+                           + "; ".join(f"{a}: {b}" for a, b in status))
+    return {**grid, "z_m": z, "src": src, "log": log, "cands": cands, "status": status, "notes": notes,
+            "inside": inside, "buffered": buffered, "cx": cx, "cy": cy}
 
 
 # ============================================================
@@ -636,12 +546,21 @@ def preview_png(dem, z_units, slope, inside, lines, z_unit, title):
 # PIPELINE
 # ============================================================
 
+def _cand_row(c, used=None):
+    period = f"{c['start']} to {c['end']}" if c["start"] and c["end"] else (c["end"] or (str(c["year"]) if c["year"] else "unknown"))
+    return {"Source": c["source"], "Project": c["project"], "Collected": period, "Year": c["year"], "QL": c["ql"] or "",
+            "Resolution (m)": c["res_m"], "% of site covered": c["coverage"], "Vertical datum": c["vdatum"] or "",
+            "Status": c["status"], "Used in contours (% of site)": used, "Link": (c["links"] or [""])[0], "Note": c["note"]}
+
+
 def build_topography(site, epsg, z_unit="ft", interval=2.0, index_every=5, buffer_units=100.0, res_m=1.0, sigma_px=1.0,
-                     safe="site"):
+                     safe="site", state_code=None, min_year=2023, progress=None):
     lat, lon = site["centroid"]
     proj = make_projector(epsg, lat, lon)
-    dem = fetch_dem(site, proj, res_m, buffer_units)
-    inside, buffered, cx, cy = site_masks(dem, buffer_units)
+    dem = fetch_dem(site, proj, res_m, buffer_units, state_code, progress=progress)
+    inside, buffered, cx, cy = dem["inside"], dem["buffered"], dem["cx"], dem["cy"]
+    if progress:
+        progress("Drawing contours and writing CAD / GIS files…")
     zf = 1.0 if z_unit == "m" else 1.0 / US_FT
     z_units = dem["z_m"] * zf
     zs = smooth(z_units, sigma_px)
@@ -650,17 +569,31 @@ def build_topography(site, epsg, z_unit="ft", interval=2.0, index_every=5, buffe
     # Slope from a DEM smoothed to ~3 m: raw 1 m lidar noise inflates slope on flat ground.
     slope, slope_rows = slope_stats(smooth(dem["z_m"], max(1.0, 1.5 / px_m)), px_m, inside)
     zin = z_units[inside & ~np.isnan(z_units)]
-    cover = {}
-    m_in = inside
-    total = max(int(m_in.sum()), 1)
-    for gi, g in enumerate(dem["groups"]):
-        cover[f"{g['acquired']} ({', '.join(g['products'][:2]) or 'USGS DEM'})"] = round(100 * float((dem["src"][m_in] == gi).sum()) / total, 1)
-    if (dem["src"][m_in] == 99).any():
-        cover["Default mosaic fill"] = round(100 * float((dem["src"][m_in] == 99).sum()) / total, 1)
-    nodata_pct = round(100 * float(np.isnan(dem["z_m"][m_in]).sum()) / total, 1)
+    total = max(int(inside.sum()), 1)
+    cands = dem["cands"]
+    used_pct = {e["index"]: e["used_pct"] for e in dem["log"]}
+    fetch_notes = {e["index"]: e["note"] for e in dem["log"] if e["note"]}
+    used = [(cands[i], pct) for i, pct in used_pct.items() if pct > 0]
+    used.sort(key=lambda x: -x[1])
+    fill_pct = round(100 * float((dem["src"][inside] == 9999).sum()) / total, 1)
+    nodata_pct = round(100 * float(np.isnan(dem["z_m"][inside]).sum()) / total, 1)
+    cover = {f"{c['source']} · {c['project']} ({c['year'] or '?'})": pct for c, pct in used}
+    if fill_pct:
+        cover["USGS 3DEP seamless mosaic (gap fill)"] = fill_pct
+    newest_any = next((c for c in cands if c["year"]), None)
+    newest_used = max(used, key=lambda x: (x[0]["sort"], x[1]))[0] if used else None
+    newest_used_year = newest_used["year"] if newest_used else None
+    warnings = []
+    if not newest_used_year or newest_used_year < min_year:
+        warnings.append(f"Newest public elevation used here: {newest_used_year or 'unknown year'} (target {min_year} or newer). "
+                        "For current terrain, order a drone lidar flight or a topographic survey.")
+    if newest_any and newest_used and newest_any["sort"] > newest_used["sort"]:
+        warnings.append(f"Newer data exists but could not be used automatically: {newest_any['project']} "
+                        f"({newest_any['source']}, {newest_any['year']}) — {fetch_notes.get(cands.index(newest_any), newest_any['status'])}."
+                        + (f" Download: {newest_any['links'][0]}" if newest_any["links"] else ""))
     unit_xy = proj.unit_name
     label_h = max((dem["bbox"][2] - dem["bbox"][0]), (dem["bbox"][3] - dem["bbox"][1])) / 350
-    name = f"{site['name']} 3DEP"
+    name = f"{site['name']} DEM {newest_used_year or ''}".strip()
     files = {}
     files[f"{safe}_Contours.dxf"] = write_dxf(lines, proj, z_unit, dem["site_xy"], interval, label_h)
     xml, step = write_landxml(z_units, cx, cy, buffered, proj, z_unit, name)
@@ -685,13 +618,32 @@ def build_topography(site, epsg, z_unit="ft", interval=2.0, index_every=5, buffe
     title = f"{site['name']} · {interval:g} {z_unit} contours · {proj.label}"
     png = preview_png(dem, z_units, slope, inside, lines, z_unit, title)
     files[f"{safe}_Contours_Preview.png"] = png
+    src_lines = []
+    for c, pct in used:
+        idx = cands.index(c)
+        src_lines.append(f" - {pct}% of site: {c['source']} | {c['project']} | collected "
+                         f"{(c['start'] + ' to ' + c['end']) if c['start'] else (c['end'] or c['year'] or 'unknown')} | "
+                         f"QL {c['ql'] or 'n/a'} | {c['res_m'] or '?'} m | vertical datum: {c['vdatum'] or 'not stated'}"
+                         + (f", geoid {c['geoid']}" if c.get("geoid") else "")
+                         + (f" | {fetch_notes[idx]}" if idx in fetch_notes else "")
+                         + (f" | {c['links'][0]}" if c["links"] else ""))
+    if fill_pct:
+        src_lines.append(f" - {fill_pct}% of site: USGS 3DEP seamless mosaic (gap fill, NAVD88, best-available, may be older)")
+    rejected = [f" - {cands[e['index']]['project']} ({cands[e['index']]['source']}): {e['note']}" for e in dem["log"]
+                if e["used_pct"] == 0 and e["note"]]
     readme = (f"Sunstripe SELECT contour package - {site['name']}\n"
               f"Generated {datetime.now(timezone.utc):%Y-%m-%d %H:%M UTC}\n\n"
               f"Coordinate system: {proj.label} (EPSG {proj.epsg}), horizontal units {unit_xy}\n"
-              f"Elevations: {'US survey feet' if z_unit == 'ft' else 'metres'}, NAVD88 (USGS 3DEP)\n"
+              f"Elevations: {'US survey feet' if z_unit == 'ft' else 'metres'}, NAVD88. Every source was checked against the "
+              "USGS 3DEP reference: sources in feet were converted, sources offset by more than 3 m (another datum / geoid) "
+              "were not used.\n"
               f"Contour interval {interval:g} {z_unit}, index every {interval * index_every:g} {z_unit}\n"
-              f"DEM pixel {dem['px']:.2f} {unit_xy}; smoothing sigma {sigma_px} px before contouring\n"
-              f"Sources (newest first): " + "; ".join(f"{k}: {v}% of site" for k, v in cover.items()) + "\n\n"
+              f"DEM pixel {dem['px']:.2f} {unit_xy}; smoothing sigma {sigma_px} px before contouring\n\n"
+              "Elevation sources used (newest collection first, older data only fills gaps):\n" + "\n".join(src_lines) + "\n"
+              + ("\nSources not used:\n" + "\n".join(rejected) + "\n" if rejected else "")
+              + ("\nWarnings:\n" + "\n".join(" - " + w for w in warnings) + "\n" if warnings else "")
+              + "\nAll datasets found over the site (newest first):\n"
+              + "\n".join(f" - {c['year'] or '?'} | {c['source']} | {c['project']} | {c['status']}" for c in cands[:40]) + "\n\n"
               "Civil 3D:\n"
               " - LandXML: Insert > LandXML, pick the .xml -> TIN surface with elevations.\n"
               " - DXF: open or INSERT; contours are 2D polylines at their elevation on C-TOPO-MAJR / C-TOPO-MINR.\n"
@@ -704,35 +656,41 @@ def build_topography(site, epsg, z_unit="ft", interval=2.0, index_every=5, buffe
         for fn, data in files.items():
             z.writestr(fn, data)
     files[f"{safe}_Contour_Package.zip"] = allb.getvalue()
+    table = [_cand_row(c, used_pct.get(i)) for i, c in enumerate(cands)]
     return {"files": files, "png": png, "proj_label": proj.label, "epsg": proj.epsg, "unit_xy": unit_xy, "z_unit": z_unit,
             "interval": interval, "index_every": index_every, "n_lines": len(lines), "n_levels": len(levels),
             "zmin": float(np.nanmin(zin)) if zin.size else None, "zmax": float(np.nanmax(zin)) if zin.size else None,
             "zmean": float(np.nanmean(zin)) if zin.size else None, "slope_rows": slope_rows,
             "mean_slope": float(np.nanmean(slope[inside])) if inside.any() else None,
-            "coverage": cover, "nodata_pct": nodata_pct, "px": dem["px"], "notes": dem["notes"],
-            "landxml_step": step, "groups": dem["groups"]}
+            "coverage": cover, "nodata_pct": nodata_pct, "px": dem["px"], "notes": dem["notes"] + rejected,
+            "landxml_step": step, "table": table, "status": dem["status"], "warnings": warnings, "min_year": min_year,
+            "newest_used": _cand_row(newest_used) if newest_used else None, "newest_used_year": newest_used_year,
+            "newest_any": _cand_row(newest_any) if newest_any else None}
 
 
-def report_section(t, projects):
-    newest = projects[0] if projects else None
+def report_section(t):
+    nu = t.get("newest_used") or {}
     paras = [
-        f"Topography from USGS 3DEP bare-earth elevation, newest acquisition first. "
-        + (f"Newest lidar over the site: {newest['project']} (collected {newest['start']} to {newest['end']}, "
-           f"quality level {newest['ql'] or 'n/a'}, DEM {newest['dem_gsd_m'] or '?'} m). " if newest else "")
+        "Topography from the newest public bare-earth elevation over the site (USGS 3DEP 1 m DEM tiles, NOAA Digital Coast "
+        "and state programmes, stacked newest collection first). "
+        + (f"Newest data used: {nu.get('Project')} ({nu.get('Source')}, collected {nu.get('Collected')}, QL "
+           f"{nu.get('QL') or 'n/a'}, {nu.get('Resolution (m)') or '?'} m). " if nu else "")
         + "Coverage by source: " + "; ".join(f"{k} {v}%" for k, v in t["coverage"].items()) + ".",
         f"Elevation on site {t['zmin']:,.1f} to {t['zmax']:,.1f} {t['z_unit']} (relief {t['zmax'] - t['zmin']:,.1f} {t['z_unit']}); "
         f"mean slope {t['mean_slope']:.1f}%. Contours every {t['interval']:g} {t['z_unit']} (index every "
-        f"{t['interval'] * t['index_every']:g}) in {t['proj_label']} (EPSG {t['epsg']}).",
+        f"{t['interval'] * t['index_every']:g}) in {t['proj_label']} (EPSG {t['epsg']}), elevations NAVD88.",
+    ] + t["warnings"] + [
         "Files: DXF (polylines at elevation), LandXML TIN surface, PolyLineZ shapefile, KML/KMZ and an ASCII DEM grid. "
         "Public lidar is a screening source, not a topographic survey.",
     ]
     tables = [{"title": "Slope distribution inside the site", "sheet": "S - Slope", "columns": ["Slope class", "% of site"],
                "rows": [list(r) for r in t["slope_rows"]]}]
-    if projects:
-        tables.append({"title": "Lidar projects over the site (newest first)", "sheet": "S - Lidar Sources",
-                       "columns": ["Project", "Collected", "Quality level", "DEM (m)", "1 m DEM", "Published"],
-                       "rows": [[p["project"], f"{p['start']} to {p['end']}", p["ql"], p["dem_gsd_m"], p["one_meter"],
-                                 p["published"]] for p in projects[:8]]})
+    cols = ["Source", "Project", "Collected", "QL", "Resolution (m)", "% of site covered", "Used in contours (% of site)", "Status"]
+    tables.append({"title": "Elevation datasets over the site (newest first)", "sheet": "S - Elevation Sources",
+                   "columns": cols, "rows": [[r[c] for c in cols] for r in t["table"][:15]]})
+    allcols = list(t["table"][0].keys()) if t["table"] else cols
+    tables.append({"title": "Elevation datasets (all fields)", "sheet": "S - Elevation Sources (all)", "pdf": False,
+                   "columns": allcols, "rows": [[r.get(c) for c in allcols] for r in t["table"]]})
     return {"title": "S - Topography & Contours", "paragraphs": paras, "tables": tables,
             "images": [{"png": t["png"], "height_in": 3.4}]}
 
@@ -741,41 +699,76 @@ def report_section(t, projects):
 # STREAMLIT UI
 # ============================================================
 
+TEST_SITES = [("Brazos basin, TX (2025 TxGIO lidar area)", 30.98, -96.68, "TX"),
+              ("Llano County, TX (Hill Country)", 30.75, -98.68, "TX"),
+              ("Pike County, GA (outside Texas)", 33.12, -84.31, "GA")]
+
+
 @_cache(ttl=7 * 24 * 3600, show_spinner=False, max_entries=3)
-def _cached_build(geom_json, name, epsg, z_unit, interval, index_every, buffer_units, res_m, sigma, safe):
+def _cached_build(geom_json, name, epsg, z_unit, interval, index_every, buffer_units, res_m, sigma, safe, state_code, min_year):
     site = sg.make_site(json.loads(geom_json), name)
-    return build_topography(site, epsg, z_unit, interval, index_every, buffer_units, res_m, sigma, safe)
+    return build_topography(site, epsg, z_unit, interval, index_every, buffer_units, res_m, sigma, safe, state_code, min_year)
 
 
 @_cache(ttl=7 * 24 * 3600, show_spinner=False)
-def _cached_projects(geom_json):
-    return lidar_projects(sg.make_site(json.loads(geom_json)))
+def _cached_candidates(geom_json, state_code):
+    import signal_elev_sources as es
+    return es.find_candidates(sg.make_site(json.loads(geom_json)), state_code)
+
+
+@_cache(ttl=24 * 3600, show_spinner=False)
+def _cached_diagnose(lat, lon, state_code):
+    import signal_elev_sources as es
+    cands, status, by = es.diagnose(lat, lon, state_code)
+    return [_cand_row(c) for c in cands], status, {k: _cand_row(v) for k, v in by.items()}
+
+
+def _card(color, html_body):
+    st.markdown(f'<div style="border:1px solid #E7E0DB;border-left:4px solid {color};border-radius:10px;padding:10px 14px;'
+                f'background:#fff;color:#171923;margin:4px 0 10px;font-size:14px">{html_body}</div>', unsafe_allow_html=True)
 
 
 def render_topography(site, dd=None):
+    import pandas as pd
+
     import signal_exports as sx
     import signal_site_ui as ui
 
-    st.markdown('<div class="section-title">Topography & contours (newest USGS 3DEP lidar)</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">Topography & contours (newest public lidar)</div>', unsafe_allow_html=True)
     lat, lon = site["centroid"]
     gj = json.dumps(site["geometry"], sort_keys=True)
+    state_code = ((dd or {}).get("location") or {}).get("state_code") or ""
+    min_year = st.number_input("Minimum collection year", 2000, datetime.now().year, 2023, 1, key="signal_topo_minyear",
+                               help="Contours always use the newest data available; if it is older than this year you get a warning.")
     try:
-        projects = _cached_projects(gj)
+        with st.spinner("Searching USGS 3DEP, NOAA Digital Coast and state lidar programmes for this site…"):
+            cands, status = _cached_candidates(gj, state_code)
     except Exception as exc:
-        projects = []
-        st.caption(f"Lidar index unavailable right now ({str(exc)[:100]}).")
-    if projects:
-        p = projects[0]
-        older = len(projects) - 1
-        st.markdown(
-            f'<div style="border:1px solid #E7E0DB;border-left:4px solid #1A7F4B;border-radius:10px;padding:10px 14px;'
-            f'background:#fff;color:#171923;margin:4px 0 10px"><b>Newest lidar over this site:</b> {html.escape(p["project"])}'
-            f' · collected {p["start"]} to {p["end"]} · quality level {html.escape(p["ql"] or "n/a")} · DEM '
-            f'{p["dem_gsd_m"] or "?"} m{" · 1 m DEM: " + html.escape(p["one_meter"]) if p["one_meter"] else ""}'
-            + (f'<br><span style="font-size:12px;color:#6B6F76">{older} older lidar project(s) also cover the site; '
-               'the contours use the newest first.</span>' if older else "") + '</div>', unsafe_allow_html=True)
-    elif projects == []:
-        st.caption("No lidar project is indexed over this site; the best available USGS DEM is used.")
+        cands, status = [], [("All sources", f"Search failed: {str(exc)[:120]}")]
+    newest = next((c for c in cands if c["year"]), None)
+    newest_dl = next((c for c in cands if c["year"] and c["fetch"]), None)
+    if newest:
+        ok = (newest["year"] or 0) >= min_year
+        coll = (f"{newest['start']} – {newest['end']}" if newest["start"] else (newest["end"] or str(newest["year"])))
+        _card("#1A7F4B" if ok else RED,
+              f"<b>Newest elevation over this site:</b> {html.escape(newest['project'])} · {html.escape(newest['source'])} · "
+              f"collected {html.escape(coll)}{' · ' + html.escape(str(newest['ql'])) if newest['ql'] else ''}"
+              f"{' · ' + str(newest['res_m']) + ' m' if newest['res_m'] else ''}"
+              + (f"<br><span style='font-size:12px;color:#6B6F76'>{html.escape(newest['status'])}</span>")
+              + ("" if ok else f"<br><b style='color:{RED}'>Newest public elevation here: {newest['year']}. For current terrain, "
+                               "order a drone lidar flight or topographic survey.</b>")
+              + (f"<br><span style='font-size:12px;color:#8A5A00'>This dataset is listed but not downloadable automatically; "
+                 f"the newest downloadable one is {html.escape(newest_dl['project'])} ({newest_dl['year']}).</span>"
+                 if newest_dl and newest_dl is not newest and not newest["fetch"] else ""))
+    else:
+        _card(RED, "No dated lidar or DEM dataset was found over this site; the USGS seamless DEM will be used.")
+    with st.expander(f"All elevation datasets over this site ({len(cands)}) and source status"):
+        if cands:
+            st.dataframe(pd.DataFrame([_cand_row(c) for c in cands]).drop(columns=["Used in contours (% of site)"]),
+                         hide_index=True, use_container_width=True,
+                         column_config={"Link": st.column_config.LinkColumn("Link", display_text="open"),
+                                        "Year": st.column_config.NumberColumn(format="%d")})
+        st.dataframe(pd.DataFrame(status, columns=["Source", "Status"]), hide_index=True, use_container_width=True)
 
     opts = crs_options(lat, lon)
     c = st.columns([2.2, 1, 1, 1])
@@ -811,53 +804,72 @@ def render_topography(site, dd=None):
         st.write("")
         go_ = st.button("Generate contours", type="primary", key="signal_topo_run", use_container_width=True)
 
-    key = (gj, epsg, z_unit, interval, index_every, buffer_units, res_m, sigma)
+    key = (gj, epsg, z_unit, interval, index_every, buffer_units, res_m, sigma, int(min_year))
     if go_:
         try:
-            with st.spinner("Downloading newest 3DEP elevation and drawing contours… (30-90 s for large sites)"):
+            with st.spinner("Reading the newest elevation for the site window and drawing contours… (30-120 s)"):
                 t = _cached_build(gj, site["name"], epsg, z_unit, float(interval), int(index_every), float(buffer_units),
-                                  float(res_m), float(sigma), sx.safe_name(site["name"]))
+                                  float(res_m), float(sigma), sx.safe_name(site["name"]), state_code, int(min_year))
             st.session_state["signal_topo"] = {"key": key, "result": t}
-            ui.set_extra_section("T", report_section(t, projects))
+            ui.set_extra_section("T", report_section(t))
         except Exception as exc:
             st.error(f"Contours could not be generated: {exc}")
     res = st.session_state.get("signal_topo")
-    if not res or res["key"][0] != gj:
+    if res and res["key"][0] == gj:
+        t = res["result"]
+        if res["key"] != key:
+            st.caption("Settings changed: press **Generate contours** to rebuild with them. Showing the last result.")
+        for w in t["warnings"]:
+            _card(RED, html.escape(w))
+        for n in t["notes"]:
+            st.caption(f"Note: {n}")
+        k = st.columns(5)
+        k[0].metric("Lowest on site", f"{t['zmin']:,.1f} {t['z_unit']}" if t["zmin"] is not None else "n/a")
+        k[1].metric("Highest on site", f"{t['zmax']:,.1f} {t['z_unit']}" if t["zmax"] is not None else "n/a")
+        k[2].metric("Relief", f"{t['zmax'] - t['zmin']:,.1f} {t['z_unit']}" if t["zmin"] is not None else "n/a")
+        k[3].metric("Mean slope", f"{t['mean_slope']:.1f}%" if t["mean_slope"] is not None else "n/a")
+        k[4].metric("Contour lines", f"{t['n_lines']:,}", f"{t['n_levels']} levels", delta_color="off")
+        st.markdown("**Elevation used (newest first):** " + " · ".join(f"{k_} — {v}% of site" for k_, v in t["coverage"].items())
+                    + (f" · no data on {t['nodata_pct']}%" if t["nodata_pct"] else ""))
+        st.image(t["png"])
+        if t["slope_rows"]:
+            st.markdown("**Slope inside the site:** " + " · ".join(f"{lab}: {pct}%" for lab, pct in t["slope_rows"]))
+        st.caption(f"Coordinates: {t['proj_label']} (EPSG {t['epsg']}, {t['unit_xy']}). Elevations NAVD88 in "
+                   f"{'US survey feet' if t['z_unit'] == 'ft' else 'metres'}. DEM pixel {t['px']:.2f} {t['unit_xy']}"
+                   + (f"; LandXML surface uses every {t['landxml_step']} pixel(s)." if t["landxml_step"] > 1 else "."))
+        files = t["files"]
+        order = [("_Contour_Package.zip", "Everything (zip)", "application/zip"),
+                 ("_Contours.dxf", "DXF (Civil 3D / AutoCAD)", "application/dxf"),
+                 ("_Surface_LandXML.xml", "LandXML surface", "application/xml"),
+                 ("_Contours_Shapefile.zip", "Shapefile", "application/zip"),
+                 ("_Contours.kmz", "KMZ", "application/vnd.google-earth.kmz"),
+                 ("_Contours.kml", "KML", "application/vnd.google-earth.kml+xml"),
+                 ("_DEM_ASCII_Grid.zip", "DEM grid (.asc)", "application/zip")]
+        cols = st.columns(len(order))
+        for col, (suffix, label, mime) in zip(cols, order):
+            fn = next((f for f in files if f.endswith(suffix)), None)
+            if fn:
+                col.download_button(label, files[fn], file_name=fn, mime=mime, key=f"signal_topo_dl_{suffix}",
+                                    use_container_width=True)
+        st.caption("Civil 3D: **Insert > LandXML** for a ready TIN surface, or open the DXF (contours are polylines at their "
+                   "elevation) and save as DWG. Public lidar is a screening source, not a topographic survey.")
+    else:
         st.caption("Pick the coordinate system, units and interval, then **Generate contours**.")
-        return
-    t = res["result"]
-    if res["key"] != key:
-        st.caption("Settings changed: press **Generate contours** to rebuild with them. Showing the last result.")
-    for n in t["notes"]:
-        st.caption(f"Note: {n}")
-    k = st.columns(5)
-    k[0].metric("Lowest on site", f"{t['zmin']:,.1f} {t['z_unit']}" if t["zmin"] is not None else "n/a")
-    k[1].metric("Highest on site", f"{t['zmax']:,.1f} {t['z_unit']}" if t["zmax"] is not None else "n/a")
-    k[2].metric("Relief", f"{t['zmax'] - t['zmin']:,.1f} {t['z_unit']}" if t["zmin"] is not None else "n/a")
-    k[3].metric("Mean slope", f"{t['mean_slope']:.1f}%" if t["mean_slope"] is not None else "n/a")
-    k[4].metric("Contour lines", f"{t['n_lines']:,}", f"{t['n_levels']} levels", delta_color="off")
-    st.markdown("**Elevation source (newest first):** " + " · ".join(f"{k_} — {v}% of site" for k_, v in t["coverage"].items())
-                + (f" · no data on {t['nodata_pct']}%" if t["nodata_pct"] else ""))
-    st.image(t["png"])
-    if t["slope_rows"]:
-        st.markdown("**Slope inside the site:** " + " · ".join(f"{lab}: {pct}%" for lab, pct in t["slope_rows"]))
-    st.caption(f"Coordinates: {t['proj_label']} (EPSG {t['epsg']}, {t['unit_xy']}). Elevations NAVD88 in "
-               f"{'US survey feet' if t['z_unit'] == 'ft' else 'metres'}. DEM pixel {t['px']:.2f} {t['unit_xy']}"
-               + (f"; LandXML surface uses every {t['landxml_step']} pixel(s)." if t["landxml_step"] > 1 else "."))
-    files = t["files"]
-    order = [("_Contour_Package.zip", "Everything (zip)", "application/zip"),
-             ("_Contours.dxf", "DXF (Civil 3D / AutoCAD)", "application/dxf"),
-             ("_Surface_LandXML.xml", "LandXML surface", "application/xml"),
-             ("_Contours_Shapefile.zip", "Shapefile", "application/zip"),
-             ("_Contours.kmz", "KMZ", "application/vnd.google-earth.kmz"),
-             ("_Contours.kml", "KML", "application/vnd.google-earth.kml+xml"),
-             ("_DEM_ASCII_Grid.zip", "DEM grid (.asc)", "application/zip")]
-    cols = st.columns(len(order))
-    for col, (suffix, label, mime) in zip(cols, order):
-        fn = next((f for f in files if f.endswith(suffix)), None)
-        if fn:
-            col.download_button(label, files[fn], file_name=fn, mime=mime, key=f"signal_topo_dl_{suffix}",
-                                use_container_width=True)
-    st.caption("Civil 3D: **Insert > LandXML** for a ready TIN surface, or open the DXF (contours are polylines at their "
-               "elevation) and save as DWG. DWG is Autodesk's closed format, so it is not written directly. Public lidar "
-               "is a screening source, not a topographic survey.")
+
+    with st.expander("Source check: newest elevation year at three test sites"):
+        st.caption("Runs the same search on three reference points (Texas Brazos basin, Texas Hill Country, Georgia) so you "
+                   "can confirm every source is reachable from this server.")
+        if st.button("Run source check", key="signal_topo_diag"):
+            rows = []
+            for label, la, lo, stc in TEST_SITES:
+                try:
+                    _, stat, by = _cached_diagnose(la, lo, stc)
+                    newest_r = max(by.values(), key=lambda r: r["Year"] or 0) if by else None
+                    rows.append({"Test site": label, "Newest year found": newest_r["Year"] if newest_r else None,
+                                 "Newest dataset": f"{newest_r['Project']} ({newest_r['Source']})" if newest_r else "none",
+                                 "Newest per source": "; ".join(f"{k}: {v['Year']}" for k, v in by.items()),
+                                 "Source status": "; ".join(f"{a}: {b}" for a, b in stat)})
+                except Exception as exc:
+                    rows.append({"Test site": label, "Newest year found": None, "Newest dataset": f"failed: {exc}",
+                                 "Newest per source": "", "Source status": ""})
+            st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
