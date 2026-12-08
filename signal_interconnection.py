@@ -63,19 +63,20 @@ GRIDSTATUS_CLASS = {"ERCOT": "Ercot", "CAISO": "CAISO", "MISO": "MISO", "PJM": "
                     "SPP": "SPP", "NYISO": "NYISO", "ISO-NE": "ISONE"}
 
 ALIASES = {
-    "queue_id": ["queue id", "q_id", "queue number", "queue position", "project id", "inr", "request id", "gen int id"],
+    "queue_id": ["queue id", "q_id", "queue number", "queue position", "project id", "inr", "request id", "gen int id",
+                 "generation interconnection number"],
     "project": ["project name", "project_name", "facility name", "name"],
     "developer": ["interconnecting entity", "developer", "entity", "customer", "applicant"],
-    "county": ["county", "counties", "county_state_pairs"],
+    "county": ["county", "counties", "county_state_pairs", "nearest town or county"],
     "state": ["state", "states"],
     "poi": ["interconnection location", "poi_name", "poi", "point of interconnection", "poi name",
-            "interconnection point", "substation", "proposed poi"],
-    "utility": ["transmission owner", "utility", "to", "transmission provider"],
+            "interconnection point", "substation", "proposed poi", "substation or line"],
+    "utility": ["transmission owner", "utility", "to", "transmission provider", "to at poi"],
     "technology": ["generation type", "type_clean", "fuel", "technology", "project type", "type1", "fuel type"],
     "mw": ["capacity (mw)", "summer capacity (mw)", "mw1", "requested mw", "capacity mw", "mw", "net mw",
-           "max output (mw)", "nameplate (mw)"],
+           "max output (mw)", "nameplate (mw)", "max summer mw", "capacity"],
     "status": ["status", "q_status", "queue status", "project status"],
-    "queue_date": ["queue date", "q_date", "date of request", "request date", "application date"],
+    "queue_date": ["queue date", "q_date", "date of request", "request date", "application date", "request received"],
     "cod": ["proposed completion date", "prop_date", "proposed cod", "projected cod", "in-service date", "commercial operation date"],
     "ia_status": ["ia status", "ia_status_clean", "ia status", "interconnection agreement status", "ia signed", "study phase", "study status"],
 }
@@ -215,17 +216,79 @@ def _county_keys(value):
 # QUEUE SOURCES
 # ============================================================
 
+def gridstatus_problem():
+    """Why gridstatus cannot be used here, or None when it imports fine.
+
+    The package can be listed in requirements.txt and still fail to import (a dependency
+    version clash during the Streamlit Cloud build), so report the real error, not a guess."""
+    try:
+        import gridstatus  # noqa: F401
+        return None
+    except ModuleNotFoundError as exc:
+        if getattr(exc, "name", "") == "gridstatus":
+            return ("gridstatus is not installed on this deployment. Check that requirements.txt in the GitHub repo "
+                    "lists 'gridstatus', then use Manage app → Reboot app in Streamlit Cloud.")
+        return f"gridstatus is installed but a package it needs is missing: {exc}"
+    except Exception as exc:
+        return f"gridstatus is installed but failed to import: {type(exc).__name__}: {str(exc)[:200]}"
+
+
 def load_gridstatus_queue(iso):
     """Live queue from gridstatus; raises with a readable message on failure."""
-    try:
-        import gridstatus
-    except ImportError as exc:
-        raise RuntimeError("The gridstatus package is not installed. Add 'gridstatus' to requirements.txt.") from exc
+    problem = gridstatus_problem()
+    if problem:
+        raise RuntimeError(problem)
+    import gridstatus
     cls = getattr(gridstatus, GRIDSTATUS_CLASS[iso], None)
     if cls is None:
         raise RuntimeError(f"gridstatus has no {iso} class in this version.")
     raw = cls().get_interconnection_queue()
     return normalize_queue(raw, f"{iso} interconnection queue (live, via gridstatus)")
+
+
+# SPP publishes its active generator-interconnection requests as a CSV (the same file
+# gridstatus reads), so SPP works without gridstatus.
+SPP_ACTIVE_CSV = "https://opsportal.spp.org/Studies/GenerateActiveCSV"
+SPP_QUEUE_PAGE = "https://opsportal.spp.org/Studies/GIRequests"
+
+
+def load_spp_direct():
+    import requests
+
+    r = requests.get(SPP_ACTIVE_CSV, headers=sg.HEADERS, timeout=90)
+    r.raise_for_status()
+    text = r.content.decode("utf-8-sig", errors="replace")
+    lines = text.splitlines()
+    header = next((i for i, ln in enumerate(lines[:15])
+                   if "interconnection" in ln.lower() and ("state" in ln.lower() or "capacity" in ln.lower())), None)
+    if header is None:
+        raise RuntimeError("SPP's queue file did not have the expected columns (SPP may have changed its format).")
+    raw = pd.read_csv(io.StringIO("\n".join(lines[header:])), dtype=str)
+    raw.columns = [str(c).strip() for c in raw.columns]
+    raw = raw.dropna(how="all")
+    if raw.empty:
+        raise RuntimeError("SPP's queue file was empty.")
+    src = f"SPP active interconnection requests (live from opsportal.spp.org, {datetime.now():%Y-%m-%d})"
+    q = normalize_queue(raw, src)
+    q.attrs["source"] = src
+    return q
+
+
+def load_live_queue(iso):
+    """Best live source for each ISO, with a fallback where one exists."""
+    if iso == "ERCOT":
+        return load_ercot_gis_queue()
+    if iso == "SPP":
+        try:
+            return load_spp_direct()
+        except Exception as direct_exc:
+            try:
+                return load_gridstatus_queue("SPP")
+            except Exception as gs_exc:
+                raise RuntimeError(f"SPP's queue file could not be read ({str(direct_exc)[:150]}), and the gridstatus "
+                                   f"fallback failed too ({str(gs_exc)[:200]}). Open {SPP_QUEUE_PAGE}, export the "
+                                   "list and choose 'Upload a queue file'.") from gs_exc
+    return load_gridstatus_queue(iso)
 
 
 ERCOT_GIS_RTID = 15933
@@ -827,8 +890,8 @@ def _cached_live(iso):
 
     @st.cache_data(ttl=12 * 3600, show_spinner=False)
     def _load(i):
-        # ERCOT comes straight from ERCOT's public MIS; other ISOs use gridstatus.
-        return load_ercot_gis_queue() if i == "ERCOT" else load_gridstatus_queue(i)
+        # ERCOT and SPP come straight from the ISO's own files; other ISOs use gridstatus.
+        return load_live_queue(i)
     return _load(iso)
 
 
