@@ -870,6 +870,54 @@ section.main h1, section.main h2, section.main h3, section.main h4 { color: #111
 .stApp [data-baseweb="select"] > div > div > div { background-color: transparent !important; }
 .stApp [data-baseweb="select"] svg { fill: #55515A !important; color: #55515A !important; }
 
+/* ---------- Secondary right-hand panel: hero, AI copilot, technology filter, register KPIs ---------- */
+@media (min-width: 1200px) {
+    .block-container { padding-right: calc(1rem + 360px) !important; }
+    .st-key-signal_header {
+        width: calc(100% + 2rem + 360px) !important;
+        margin-right: calc(-1rem - 360px) !important;
+    }
+    .st-key-signal_side_panel {
+        position: fixed !important;
+        top: 150px;
+        right: 18px;
+        width: 340px !important;
+        max-height: calc(100vh - 168px);
+        overflow-y: auto;
+        overflow-x: hidden;
+        z-index: 90;
+        background: #FFFFFF;
+        border: 1px solid #E7E0DB;
+        border-radius: 14px;
+        padding: 12px 12px 6px !important;
+        box-shadow: 0 6px 24px rgba(5, 7, 20, 0.08);
+        gap: 0.45rem !important;
+    }
+}
+.st-key-signal_side_panel .eyebrow { font-size: 9.5px !important; margin: 0 0 2px !important; letter-spacing: 1.2px; }
+.st-key-signal_side_panel .hero { font-size: 20px !important; letter-spacing: -0.3px !important; line-height: 1.15 !important; margin: 0 !important; }
+.st-key-signal_side_panel .subtitle { font-size: 11.5px !important; margin: 3px 0 4px !important; }
+.st-key-signal_side_panel .ss-ai-hero { padding: 10px 11px !important; gap: 9px !important; border-radius: 12px !important; margin: 4px 0 !important; }
+.st-key-signal_side_panel .ss-ai-orb { width: 30px !important; height: 30px !important; min-width: 30px !important; font-size: 15px !important; border-radius: 9px !important; }
+.st-key-signal_side_panel .ss-ai-eyebrow { font-size: 8.5px !important; }
+.st-key-signal_side_panel .ss-ai-title { font-size: 14px !important; line-height: 1.2 !important; }
+.st-key-signal_side_panel .ss-ai-description { font-size: 11px !important; line-height: 1.35 !important; }
+.st-key-signal_side_panel .ss-ai-tags span { font-size: 9.5px !important; padding: 2px 6px !important; }
+.st-key-signal_side_panel .ss-ai-live { display: none !important; }
+.st-key-signal_side_panel .stButton button { font-size: 11px !important; min-height: 30px !important; padding: 3px 6px !important; }
+.st-key-signal_side_panel .stButton button p { font-size: 11px !important; }
+.st-key-signal_side_panel [data-testid="stChatMessage"] { padding: 6px 8px !important; }
+.st-key-signal_side_panel [data-testid="stChatMessage"] p,
+.st-key-signal_side_panel [data-testid="stChatMessage"] li { font-size: 12px !important; line-height: 1.4 !important; }
+.st-key-signal_side_panel [data-testid="stChatInput"] textarea { font-size: 12px !important; }
+.st-key-signal_side_panel .section-title { font-size: 13px !important; margin: 6px 0 0 !important; }
+.st-key-signal_side_panel div[data-testid="stRadio"] label p { font-size: 11.5px !important; }
+.st-key-signal_side_panel .kpi-card { padding: 8px 10px !important; min-height: 0 !important; }
+.st-key-signal_side_panel .kpi-value { font-size: 16px !important; }
+.st-key-signal_side_panel .kpi-label { font-size: 10px !important; }
+.st-key-signal_side_panel .pill { font-size: 10px !important; padding: 3px 8px !important; }
+.st-key-signal_side_panel [data-testid="stCaptionContainer"] p { font-size: 10.5px !important; }
+
 /* SIGNAL navigation styles are scoped to .st-key-signal_header above so other radio widgets remain unchanged. */
 
 @media (max-width: 768px) {
@@ -2088,11 +2136,15 @@ with st.container(key="signal_header", width="stretch"):
         width="stretch",
     )
 
-st.markdown("""
-<div class="eyebrow">● LOCATION INTELLIGENCE / UNITED STATES</div>
-<div class="hero">Find the right place to build.</div>
-<div class="subtitle">Location and Site Intelligence for Renewable Energy and Large Loads</div>
-""", unsafe_allow_html=True)
+# Secondary panel (hero, AI copilot, technology filter, register KPIs) - shown small on the right.
+_side_panel = st.container(key="signal_side_panel")
+
+with _side_panel:
+    st.markdown("""
+    <div class="eyebrow">● LOCATION INTELLIGENCE / UNITED STATES</div>
+    <div class="hero">Find the right place to build.</div>
+    <div class="subtitle">Location and Site Intelligence for Renewable Energy and Large Loads</div>
+    """, unsafe_allow_html=True)
 
 
 # ============================================================
@@ -2172,76 +2224,77 @@ def _sunstripe_ai_answer(chat_messages):
     return answer, sources[:8]
 
 
-st.markdown(
-    """
-    <section class="ss-ai-hero">
-      <div class="ss-ai-orb" aria-hidden="true">✦</div>
-      <div class="ss-ai-copy">
-        <div class="ss-ai-eyebrow">SUNSTRIPE AI <span>•</span> GROQ AI ANALYST</div>
-        <div class="ss-ai-title">Your energy intelligence copilot</div>
-        <div class="ss-ai-description">Tell me what you’re working on. I’ll help you explore sites, grid access, power markets and renewable opportunities.</div>
-        <div class="ss-ai-tags"><span>☀️ Solar</span><span>🌬️ Wind</span><span>🔋 BESS</span><span>⚡ Grid &amp; nodal</span></div>
-      </div>
-      <div class="ss-ai-live"><span class="ss-ai-live-dot"></span> AI assistant ready</div>
-    </section>
-    """,
-    unsafe_allow_html=True,
-)
-
-if "sunstripe_ai_messages" not in st.session_state:
-    st.session_state.sunstripe_ai_messages = [
-        {"role": "assistant", "content": "Hi! I’m Sunstripe AI 👋\n\nI can help you evaluate a site, unpack an interconnection issue, research a market, or compare solar, wind and BESS opportunities. What are we exploring today?", "sources": []}
-    ]
-
-# Clickable starter prompts feed directly into the same chat pipeline.
-_sunstripe_starters = [
-    ("☀️  Screen a solar site", "Help me screen a potential utility-scale solar site. What inputs and constraints should I evaluate first?"),
-    ("🔋  Explore BESS revenue", "Help me evaluate a utility-scale BESS opportunity, including duration, revenue streams, and the market data required."),
-    ("⚡  Check grid & nodal", "Explain how to assess interconnection and nodal price risk for a renewable or BESS project in the US."),
-    ("🌬️  Compare technologies", "Compare solar, wind, and BESS development opportunities for a US project, and tell me what project details you need."),
-]
-_starter_cols = st.columns(4, gap="small")
-for _starter_index, (_starter_label, _starter_prompt) in enumerate(_sunstripe_starters):
-    with _starter_cols[_starter_index]:
-        if st.button(_starter_label, key=f"sunstripe_ai_starter_{_starter_index}", use_container_width=True):
-            st.session_state["sunstripe_ai_pending_prompt"] = _starter_prompt
-            st.rerun()
-
-with st.container(border=True):
-    for _msg in st.session_state.sunstripe_ai_messages:
-        with st.chat_message(_msg["role"]):
-            st.markdown(_msg["content"])
-            if _msg.get("sources"):
-                with st.expander(f"🔎 Sources ({len(_msg['sources'])})"):
-                    for _source in _msg["sources"]:
-                        st.markdown(f"- [{_source['title']}]({_source['url']})")
-
-    _ai_prompt = st.chat_input(
-        "Ask about a site, grid node, BESS opportunity or power market…",
-        key="sunstripe_ai_prompt",
+with _side_panel:
+    st.markdown(
+        """
+        <section class="ss-ai-hero">
+          <div class="ss-ai-orb" aria-hidden="true">✦</div>
+          <div class="ss-ai-copy">
+            <div class="ss-ai-eyebrow">SUNSTRIPE AI <span>•</span> GROQ AI ANALYST</div>
+            <div class="ss-ai-title">Your energy intelligence copilot</div>
+            <div class="ss-ai-description">Tell me what you’re working on. I’ll help you explore sites, grid access, power markets and renewable opportunities.</div>
+            <div class="ss-ai-tags"><span>☀️ Solar</span><span>🌬️ Wind</span><span>🔋 BESS</span><span>⚡ Grid &amp; nodal</span></div>
+          </div>
+          <div class="ss-ai-live"><span class="ss-ai-live-dot"></span> AI assistant ready</div>
+        </section>
+        """,
+        unsafe_allow_html=True,
     )
-    _pending_ai_prompt = st.session_state.pop("sunstripe_ai_pending_prompt", None)
-    if _pending_ai_prompt:
-        _ai_prompt = _pending_ai_prompt
 
-    if _ai_prompt:
-        st.session_state.sunstripe_ai_messages.append({"role": "user", "content": _ai_prompt, "sources": []})
-        with st.chat_message("user"):
-            st.markdown(_ai_prompt)
-        with st.chat_message("assistant"):
-            with st.spinner("Sunstripe AI is thinking…"):
-                try:
-                    _ai_answer, _ai_sources = _sunstripe_ai_answer(st.session_state.sunstripe_ai_messages)
-                    st.markdown(_ai_answer)
-                    if _ai_sources:
-                        with st.expander(f"🔎 Sources ({len(_ai_sources)})"):
-                            for _source in _ai_sources:
-                                st.markdown(f"- [{_source['title']}]({_source['url']})")
-                    st.session_state.sunstripe_ai_messages.append({"role": "assistant", "content": _ai_answer, "sources": _ai_sources})
-                except Exception as _ai_error:
-                    st.error(str(_ai_error))
-                    st.session_state.sunstripe_ai_messages.append({"role": "assistant", "content": f"I couldn’t complete that request: {_ai_error}", "sources": []})
-        st.rerun()
+    if "sunstripe_ai_messages" not in st.session_state:
+        st.session_state.sunstripe_ai_messages = [
+            {"role": "assistant", "content": "Hi! I’m Sunstripe AI 👋\n\nI can help you evaluate a site, unpack an interconnection issue, research a market, or compare solar, wind and BESS opportunities. What are we exploring today?", "sources": []}
+        ]
+
+    # Clickable starter prompts feed directly into the same chat pipeline.
+    _sunstripe_starters = [
+        ("☀️  Screen a solar site", "Help me screen a potential utility-scale solar site. What inputs and constraints should I evaluate first?"),
+        ("🔋  Explore BESS revenue", "Help me evaluate a utility-scale BESS opportunity, including duration, revenue streams, and the market data required."),
+        ("⚡  Check grid & nodal", "Explain how to assess interconnection and nodal price risk for a renewable or BESS project in the US."),
+        ("🌬️  Compare technologies", "Compare solar, wind, and BESS development opportunities for a US project, and tell me what project details you need."),
+    ]
+    _starter_cols = st.columns(2, gap="small")
+    for _starter_index, (_starter_label, _starter_prompt) in enumerate(_sunstripe_starters):
+        with _starter_cols[_starter_index % 2]:
+            if st.button(_starter_label, key=f"sunstripe_ai_starter_{_starter_index}", use_container_width=True):
+                st.session_state["sunstripe_ai_pending_prompt"] = _starter_prompt
+                st.rerun()
+
+    with st.container(border=True):
+        for _msg in st.session_state.sunstripe_ai_messages:
+            with st.chat_message(_msg["role"]):
+                st.markdown(_msg["content"])
+                if _msg.get("sources"):
+                    with st.expander(f"🔎 Sources ({len(_msg['sources'])})"):
+                        for _source in _msg["sources"]:
+                            st.markdown(f"- [{_source['title']}]({_source['url']})")
+
+        _ai_prompt = st.chat_input(
+            "Ask about a site, grid node, BESS opportunity or power market…",
+            key="sunstripe_ai_prompt",
+        )
+        _pending_ai_prompt = st.session_state.pop("sunstripe_ai_pending_prompt", None)
+        if _pending_ai_prompt:
+            _ai_prompt = _pending_ai_prompt
+
+        if _ai_prompt:
+            st.session_state.sunstripe_ai_messages.append({"role": "user", "content": _ai_prompt, "sources": []})
+            with st.chat_message("user"):
+                st.markdown(_ai_prompt)
+            with st.chat_message("assistant"):
+                with st.spinner("Sunstripe AI is thinking…"):
+                    try:
+                        _ai_answer, _ai_sources = _sunstripe_ai_answer(st.session_state.sunstripe_ai_messages)
+                        st.markdown(_ai_answer)
+                        if _ai_sources:
+                            with st.expander(f"🔎 Sources ({len(_ai_sources)})"):
+                                for _source in _ai_sources:
+                                    st.markdown(f"- [{_source['title']}]({_source['url']})")
+                        st.session_state.sunstripe_ai_messages.append({"role": "assistant", "content": _ai_answer, "sources": _ai_sources})
+                    except Exception as _ai_error:
+                        st.error(str(_ai_error))
+                        st.session_state.sunstripe_ai_messages.append({"role": "assistant", "content": f"I couldn’t complete that request: {_ai_error}", "sources": []})
+            st.rerun()
 
 
 # ============================================================
@@ -2417,17 +2470,18 @@ if "technology_display" not in assets.columns:
 # TECHNOLOGY SELECTION
 # ============================================================
 
-st.markdown(
-    '<div class="section-title">Select technology</div>',
-    unsafe_allow_html=True,
-)
+with _side_panel:
+    st.markdown(
+        '<div class="section-title">Select technology</div>',
+        unsafe_allow_html=True,
+    )
 
-technology_choice = st.radio(
-    "Show projects",
-    ["All technologies", "Solar", "Wind", "BESS"],
-    horizontal=True,
-    key="technology_choice",
-)
+    technology_choice = st.radio(
+        "Show projects",
+        ["All technologies", "Solar", "Wind", "BESS"],
+        horizontal=True,
+        key="technology_choice",
+    )
 
 if technology_choice == "All technologies":
     working = assets[
@@ -2527,58 +2581,60 @@ solar_count = int(technology_counts.get("Solar", 0))
 wind_count = int(technology_counts.get("Wind", 0))
 bess_count = int(technology_counts.get("BESS", 0))
 
-k1, k2, k3, k4 = st.columns(4)
+with _side_panel:
+    k1, k2 = st.columns(2)
+    k3, k4 = st.columns(2)
 
-with k1:
+    with k1:
+        st.markdown(
+            f'<div class="kpi-card"><div class="kpi-value">'
+            f'{records_count:,}</div><div class="kpi-label">'
+            'Generator records in view</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    with k2:
+        st.markdown(
+            f'<div class="kpi-card"><div class="kpi-value">'
+            f'{capacity_total:,.1f} MW</div><div class="kpi-label">'
+            'Represented nameplate capacity</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    with k3:
+        st.markdown(
+            f'<div class="kpi-card"><div class="kpi-value">'
+            f'{plant_count:,}</div><div class="kpi-label">'
+            'Distinct plant codes</div></div>',
+            unsafe_allow_html=True,
+        )
+
+    with k4:
+        st.markdown(
+            f'<div class="kpi-card"><div class="kpi-value">'
+            f'{state_count:,}</div><div class="kpi-label">'
+            'States represented</div></div>',
+            unsafe_allow_html=True,
+        )
+
     st.markdown(
-        f'<div class="kpi-card"><div class="kpi-value">'
-        f'{records_count:,}</div><div class="kpi-label">'
-        'Generator records in view</div></div>',
+        f'<div class="pill-row">'
+        f'<span class="pill">Solar · {solar_count:,}</span>'
+        f'<span class="pill">Wind · {wind_count:,}</span>'
+        f'<span class="pill">BESS · {bess_count:,}</span>'
+        f'</div>',
         unsafe_allow_html=True,
     )
 
-with k2:
-    st.markdown(
-        f'<div class="kpi-card"><div class="kpi-value">'
-        f'{capacity_total:,.1f} MW</div><div class="kpi-label">'
-        'Represented nameplate capacity</div></div>',
-        unsafe_allow_html=True,
-    )
+    st.caption(f"Data source: {source_label}")
 
-with k3:
-    st.markdown(
-        f'<div class="kpi-card"><div class="kpi-value">'
-        f'{plant_count:,}</div><div class="kpi-label">'
-        'Distinct plant codes</div></div>',
-        unsafe_allow_html=True,
-    )
+    if source_url:
+        st.markdown(f"[Open source workbook]({source_url})")
 
-with k4:
-    st.markdown(
-        f'<div class="kpi-card"><div class="kpi-value">'
-        f'{state_count:,}</div><div class="kpi-label">'
-        'States represented</div></div>',
-        unsafe_allow_html=True,
-    )
-
-st.markdown(
-    f'<div class="pill-row">'
-    f'<span class="pill">Solar · {solar_count:,}</span>'
-    f'<span class="pill">Wind · {wind_count:,}</span>'
-    f'<span class="pill">BESS · {bess_count:,}</span>'
-    f'</div>',
-    unsafe_allow_html=True,
-)
-
-st.caption(f"Data source: {source_label}")
-
-if source_url:
-    st.markdown(f"[Open source workbook]({source_url})")
-
-if data_mode == "EIA live inventory":
-    st.info(
-        "EIA monthly information is preliminary and may be revised."
-    )
+    if data_mode == "EIA live inventory":
+        st.info(
+            "EIA monthly information is preliminary and may be revised."
+        )
 
 
 
