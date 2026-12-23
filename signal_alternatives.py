@@ -46,7 +46,10 @@ STATUS_STYLE = {  # fill opacity, dash
     "Operating": (0.85, None), "Under construction": (0.45, None), "Planned": (0.15, None),
     "Queued": (0.05, "4 4"), "Retired": (0.05, "1 4"),
 }
-USPVDB = "https://energy.usgs.gov/arcgis/rest/services/Hosted/uspvdbDyn/FeatureServer/0"
+USPVDB = "https://energy.usgs.gov/arcgis/rest/services/uspvdb/uspvdbDyn/MapServer/0"
+USPVDB_FALLBACKS = ["https://energy.usgs.gov/arcgis/rest/services/Hosted/uspvdbDyn/FeatureServer/0",
+                    "https://energy.usgs.gov/arcgis/rest/services/Hosted/Map_WFL1/FeatureServer/2"]
+USPVDB_API = "https://energy.usgs.gov/api/uspvdb/v1/projects"
 USWTDB = "https://energy.usgs.gov/api/uswtdb/v1/turbines"
 SIMILAR = {"Solar": {"Solar", "Solar + BESS"}, "Solar + BESS": {"Solar", "BESS", "Solar + BESS"},
            "Standalone BESS": {"BESS", "Solar + BESS"}, "Wind": {"Wind"},
@@ -165,10 +168,34 @@ def eia_projects(assets, lat0, lon0, radius_mi):
 # USGS SOLAR FOOTPRINTS + WIND TURBINES
 # ============================================================
 
+def _uspvdb_api_points(site, radius_mi):
+    """USGS USPVDB REST API (points, no array outlines): used when the map services refuse access."""
+    lat0, lon0 = site["centroid"]
+    dlat = radius_mi / 69.0
+    dlon = radius_mi / (69.0 * max(math.cos(math.radians(lat0)), 0.1))
+    r = requests.get(USPVDB_API, params={"ylat": [f"gte.{lat0 - dlat}", f"lte.{lat0 + dlat}"],
+                                         "xlong": [f"gte.{lon0 - dlon}", f"lte.{lon0 + dlon}"]},
+                     headers=sg.HEADERS, timeout=40)
+    r.raise_for_status()
+    return [{"attributes": a, "geometry": {"kind": "point", "parts": []}} for a in (r.json() or [])]
+
+
 def uspvdb_footprints(site, radius_mi):
-    feats, _ = sg.query_layer(USPVDB, site["bbox"], radius_mi,
-                              out_fields="p_name,p_cap_ac,p_cap_dc,p_year,p_battery,p_agrivolt,p_area,p_axis,eia_id,ylat,xlong",
-                              max_records=2000, extra={"maxAllowableOffset": 0.0002})
+    feats, errors = None, []
+    for url in [USPVDB] + USPVDB_FALLBACKS:
+        try:
+            feats, _ = sg.query_layer(url, site["bbox"], radius_mi,
+                                      out_fields="p_name,p_cap_ac,p_cap_dc,p_year,p_battery,p_agrivolt,p_area,p_axis,eia_id,ylat,xlong",
+                                      max_records=2000, extra={"maxAllowableOffset": 0.0002})
+            break
+        except Exception as exc:
+            errors.append(str(exc)[:100])
+    if feats is None:
+        try:
+            feats = _uspvdb_api_points(site, radius_mi)
+        except Exception as exc:
+            errors.append(str(exc)[:100])
+            raise RuntimeError("USGS USPVDB map service and API both failed: " + " | ".join(errors[-2:]))
     lat0, lon0 = site["centroid"]
     out = []
     for f in feats:
