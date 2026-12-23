@@ -34,16 +34,103 @@ TECHNOLOGIES = ["Solar", "Solar + BESS", "Standalone BESS", "Wind", "Large load 
 # SHARED STATE (used by every SIGNAL tab)
 # ============================================================
 
+def _round_geom(obj, nd):
+    if isinstance(obj, float):
+        return round(obj, nd)
+    if isinstance(obj, (list, tuple)):
+        return [_round_geom(v, nd) for v in obj]
+    if isinstance(obj, dict):
+        return {k: _round_geom(v, nd) for k, v in obj.items()}
+    return obj
+
+
+def _remember_site(site, technology=None):
+    """Keep the active site in the page URL so it survives an app restart (e.g. after a GitHub update)."""
+    import base64
+    import zlib
+    try:
+        for nd in (6, 5):
+            payload = {"g": _round_geom(site["geometry"], nd), "n": site.get("name", "Site"),
+                       "s": site.get("source", ""), "t": technology or st.session_state.get("signal_site_tech")}
+            token = base64.urlsafe_b64encode(zlib.compress(json.dumps(payload, separators=(",", ":")).encode(), 9)).decode()
+            if len(token) <= 6000:
+                st.query_params["site"] = token
+                return
+    except Exception:
+        pass
+
+
+def _restore_site_from_url():
+    """After a restart the session is empty: rebuild the site from the URL and re-run due diligence once."""
+    import base64
+    import zlib
+    token = st.query_params.get("site")
+    if not token or st.session_state.get("signal_restore_failed") == token:
+        return None
+    try:
+        payload = json.loads(zlib.decompress(base64.urlsafe_b64decode(token.encode())).decode())
+        site = sg.make_site(payload["g"], payload.get("n") or "Site", payload.get("s") or "Restored")
+    except Exception:
+        st.session_state["signal_restore_failed"] = token
+        return None
+    st.session_state["signal_site"] = site
+    st.session_state.setdefault("signal_extra_sections", {})
+    st.session_state["sel_lat"], st.session_state["sel_lon"] = site["centroid"]
+    tech = payload.get("t")
+    if tech:
+        st.session_state["signal_site_tech"] = tech
+        try:
+            st.caption(f"The app restarted, so **{site['name']}** was restored from the page link and its due diligence "
+                       "is being re-run.")
+            _run_dd(site, tech)
+        except Exception as exc:
+            st.warning(f"Site restored, but due diligence could not be re-run automatically ({str(exc)[:120]}). "
+                       "Open **S** and run it again.")
+    return site
+
+
 def get_active_site():
-    return st.session_state.get("signal_site")
+    site = st.session_state.get("signal_site")
+    if site is None and not st.session_state.get("_signal_restoring"):
+        st.session_state["_signal_restoring"] = True
+        try:
+            site = _restore_site_from_url()
+        finally:
+            st.session_state["_signal_restoring"] = False
+    return site
 
 
 def get_due_diligence():
     dd = st.session_state.get("signal_dd")
     site = get_active_site()
     if dd and site and dd["site"]["geometry"] == site["geometry"]:
+        loc = dd.get("location") or {}
+        if not (loc.get("county") and loc.get("state_code")):
+            # The county lookup failed when due diligence ran; retry once per site (other services as fallback).
+            tried = st.session_state.setdefault("signal_loc_retry", set())
+            key = json.dumps(site["geometry"], sort_keys=True)[:400]
+            if key not in tried:
+                tried.add(key)
+                try:
+                    if sg.repair_location(dd):
+                        st.session_state["signal_dd"] = dd
+                except Exception:
+                    pass
         return dd
     return None
+
+
+def location_missing_notice(dd):
+    """Shown by tabs that need the county when due diligence ran but the county lookup failed."""
+    if not dd:
+        st.info("Run **site due diligence** in S first; this tab needs the site's county and state.")
+        return
+    err = (dd.get("location") or {}).get("error") or ""
+    st.warning("Due diligence ran, but the site's county and state could not be identified from the public lookup "
+               "services" + (f" ({err[:160]})" if err else "") + ".")
+    if st.button("Retry county lookup", key="signal_loc_retry_btn"):
+        st.session_state.pop("signal_loc_retry", None)
+        st.rerun()
 
 
 def set_extra_section(key, section):
@@ -53,7 +140,7 @@ def set_extra_section(key, section):
 
 
 def extra_sections():
-    order = ["T", "I", "G", "N", "A", "L"]
+    order = ["T", "FA", "I", "G", "N", "A", "L"]
     sections = st.session_state.get("signal_extra_sections", {})
     return [sections[k] for k in order if k in sections]
 
@@ -66,6 +153,7 @@ def _set_site(site):
     # Keep the older keys other tabs already read.
     st.session_state["sel_lat"], st.session_state["sel_lon"] = site["centroid"]
     st.session_state["site_data"] = None
+    _remember_site(site)
 
 
 def render_active_site_banner(tab_label=""):
@@ -211,6 +299,8 @@ def _run_dd(site, technology):
     st.session_state["signal_dd"] = dd
     st.session_state["signal_exports"] = None
     st.session_state["site_data"] = sg.compat_site_data(dd)
+    st.session_state["signal_site_tech"] = technology
+    _remember_site(site, technology)
     return dd
 
 
@@ -346,8 +436,11 @@ def render_results(dd):
     st.markdown("#### Site constraints map")
     st_folium(results_map(dd), width=None, height=620, key="signal_s_results_map", returned_objects=[])
 
+    st.markdown('<div style="font-size:11px;font-weight:800;letter-spacing:1.6px;color:#E8392D;margin:18px 0 0 2px">'
+                'SITE DETAILS · CLICK A TAB</div>', unsafe_allow_html=True)
     t_find, t_grid, t_env, t_permit, t_zone, t_src = st.tabs(
-        ["Key findings", "Grid access", "Environmental", "Permits", "Zoning", "Sources"])
+        [":material/insights: Key findings", ":material/bolt: Grid access", ":material/eco: Environmental",
+         ":material/assignment: Permits", ":material/map: Zoning", ":material/link: Sources"])
     with t_find:
         for f in sx.key_findings(dd):
             st.markdown(f"- {f}")
@@ -416,7 +509,20 @@ def render_exports(dd):
     if st.button("Build report and files", type="primary", key="signal_build_exports"):
         with st.spinner("Building report, workbook and GIS files…"):
             try:
-                st.session_state["signal_exports"] = sx.build_bundle(dd, sections)
+                files = sx.build_bundle(dd, sections)
+                kmz = st.session_state.get("signal_kmz")
+                if kmz and kmz.get("geom") == dd["site"]["geometry"]:
+                    name = sx.safe_name(dd["site"]["name"])
+                    files[f"{name}_SELECT_Complete.kmz"] = kmz["data"]
+                    pkg = next((f for f in files if f.endswith("_SIGNAL_Package.zip")), None)
+                    if pkg:
+                        import io as _io
+                        import zipfile as _zf
+                        buf = _io.BytesIO(files[pkg])
+                        with _zf.ZipFile(buf, "a", _zf.ZIP_DEFLATED) as z:
+                            z.writestr(f"{name}_SELECT_Complete.kmz", kmz["data"])
+                        files[pkg] = buf.getvalue()
+                st.session_state["signal_exports"] = files
             except Exception as exc:
                 st.error(f"Could not build the files: {exc}")
     files = st.session_state.get("signal_exports")
@@ -425,7 +531,8 @@ def render_exports(dd):
                  ".kmz": "application/vnd.google-earth.kmz", ".kml": "application/vnd.google-earth.kml+xml",
                  ".zip": "application/zip", ".dxf": "application/dxf"}
         labels = [("_SIGNAL_Package.zip", "Everything (zip)"), ("_Sunstripe_Report.pdf", "PDF report"),
-                  ("_Site_Analysis.xlsx", "Excel workbook"), ("_Site.kmz", "KMZ"), ("_Site.kml", "KML"),
+                  ("_Site_Analysis.xlsx", "Excel workbook"), ("_SELECT_Complete.kmz", "Complete KMZ"), ("_Site.kmz", "Basic KMZ"),
+                  ("_Site.kml", "KML"),
                   ("_Shapefiles.zip", "Shapefiles"), ("_Site.dxf", "DXF")]
         cols = st.columns(len(labels))
         for col, (suffix, label) in zip(cols, labels):
@@ -541,4 +648,14 @@ def render_signal_s():
             render_topography(dd["site"], dd)
         except Exception as exc:
             st.warning(f"Topography could not be shown: {exc}")
+        try:
+            from signal_kmz import render_aviation_telecom
+            render_aviation_telecom(dd["site"], dd)
+        except Exception as exc:
+            st.warning(f"FAA / FCC screening could not be shown: {exc}")
+        try:
+            from signal_kmz import render_kmz_builder
+            render_kmz_builder(dd["site"], dd)
+        except Exception as exc:
+            st.warning(f"The KMZ builder could not be shown: {exc}")
         render_exports(dd)
