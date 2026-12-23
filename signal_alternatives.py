@@ -774,6 +774,16 @@ def render_signal_a(site, dd, assets=None, eia_loader=None, asset_source=""):
         ui.set_extra_section("A", report_section(res))
     except Exception as exc:
         st.caption(f"Report section not updated: {exc}")
+    try:  # for the master KMZ builder in S
+        pts = projects[projects["lat"].notna() & projects["lon"].notna()] if not projects.empty else projects
+        st.session_state["signal_a_points"] = {
+            "geom": site["geometry"],
+            "rows": [{k: (None if pd.isna(v) else v) for k, v in r.items()}
+                     for r in pts[[c for c in ("name", "tech", "mw", "owner", "status", "year", "lat", "lon", "dist")
+                                   if c in pts.columns]].to_dict("records")],
+            "solar_fp": solar_fp or []}
+    except Exception:
+        pass
     st.download_button("Download competitors as KML (Google Earth)", build_kml(site, projects, solar_fp, wind),
                        file_name=f"{re.sub(r'[^A-Za-z0-9]+', '_', site['name'])}_competitors.kml",
                        mime="application/vnd.google-earth.kml+xml", key="signal_a_kml")
