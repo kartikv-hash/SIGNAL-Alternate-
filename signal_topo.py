@@ -141,6 +141,8 @@ def crs_options(lat, lon):
         for i in infos:
             if i.deprecated or "(ftUS)" not in i.name or not (i.name.startswith("NAD83 /") or i.name.startswith("NAD83(2011) /")):
                 continue
+            if any(x in i.name for x in ("BLM", "UTM", "Conus", "CONUS", "Albers")):
+                continue  # State Plane zones only (BLM zones are UTM in feet)
             a = i.area_of_use
             inside = min(lon - a.west, a.east - lon, lat - a.south, a.north - lat) / max(a.east - a.west, a.north - a.south, 1e-6)
             classic = i.name.startswith("NAD83 /")
@@ -467,16 +469,17 @@ def write_shapefile(lines, wkt, z_unit):
     return {"shp": shp, "shx": shx, "dbf": dbf, "prj": wkt.encode(), "cpg": b"UTF-8"}
 
 
-def write_kml(lines, proj, name, z_unit, max_vertices=400000):
+CONTOUR_STYLES = ('<Style id="major"><LineStyle><color>ff1f5fa6</color><width>2.2</width></LineStyle></Style>'
+                  '<Style id="minor"><LineStyle><color>b35f8fc8</color><width>1</width></LineStyle></Style>'
+                  '<Style id="lab"><IconStyle><scale>0</scale></IconStyle><LabelStyle><scale>0.8</scale></LabelStyle></Style>')
+
+
+def contour_folders(lines, proj, z_unit, max_vertices=400000, style_prefix=""):
+    """KML folders (index contours, intermediate contours, labels) in lon/lat. Used by the contour
+    KMZ and by the master site KMZ."""
     total = sum(len(l[1]) for l in lines)
     stride = max(1, int(math.ceil(total / max_vertices)))
-    esc = html.escape
-    out = ['<?xml version="1.0" encoding="UTF-8"?>', '<kml xmlns="http://www.opengis.net/kml/2.2"><Document>',
-           f"<name>{esc(name)} - contours ({z_unit})</name>",
-           '<Style id="major"><LineStyle><color>ff1f5fa6</color><width>2.2</width></LineStyle></Style>',
-           '<Style id="minor"><LineStyle><color>b35f8fc8</color><width>1</width></LineStyle></Style>',
-           '<Style id="lab"><IconStyle><scale>0</scale></IconStyle><LabelStyle><scale>0.8</scale></LabelStyle></Style>']
-    labels = []
+    out, labels = [], []
     for folder, want in (("Index contours", True), ("Intermediate contours", False)):
         out.append(f"<Folder><name>{folder}</name>")
         for elev, pts, is_index, _ in lines:
@@ -487,16 +490,70 @@ def write_kml(lines, proj, name, z_unit, max_vertices=400000):
                 continue
             lon, lat = proj.inv(p[:, 0], p[:, 1])
             coords = " ".join(f"{a:.7f},{b:.7f},0" for a, b in zip(lon, lat))
-            out.append(f'<Placemark><name>{elev:g} {z_unit}</name><styleUrl>#{"major" if want else "minor"}</styleUrl>'
+            out.append(f'<Placemark><name>{elev:g} {z_unit}</name><styleUrl>#{style_prefix}{"major" if want else "minor"}</styleUrl>'
+                       f'<ExtendedData><Data name="Elevation ({z_unit}, NAVD88)"><value>{elev:g}</value></Data></ExtendedData>'
                        f'<LineString><tessellate>1</tessellate><coordinates>{coords}</coordinates></LineString></Placemark>')
             if want:
                 m = len(lon) // 2
-                labels.append(f'<Placemark><name>{elev:g}</name><styleUrl>#lab</styleUrl><Point><coordinates>'
+                labels.append(f'<Placemark><name>{elev:g}</name><styleUrl>#{style_prefix}lab</styleUrl><Point><coordinates>'
                               f'{lon[m]:.7f},{lat[m]:.7f},0</coordinates></Point></Placemark>')
         out.append("</Folder>")
     out.append("<Folder><name>Elevation labels</name>" + "".join(labels) + "</Folder>")
-    out.append("</Document></kml>")
+    return "".join(out)
+
+
+def write_kml(lines, proj, name, z_unit, max_vertices=400000):
+    esc = html.escape
+    out = ['<?xml version="1.0" encoding="UTF-8"?>', '<kml xmlns="http://www.opengis.net/kml/2.2"><Document>',
+           f"<name>{esc(name)} - contours ({z_unit})</name>", CONTOUR_STYLES,
+           contour_folders(lines, proj, z_unit, max_vertices), "</Document></kml>"]
     return "\n".join(out).encode("utf-8")
+
+
+def kmz_layers(dem, z_units, slope, inside, lines, proj, z_unit, interval, max_px=2048):
+    """Terrain shading and slope images (with their four corners in lon/lat) plus contour folders,
+    for the master site KMZ."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib import cm, colors
+
+    zz, bm = dem["z_m"], dem["buffered"]
+    step = max(1, int(math.ceil(max(zz.shape) / max_px)))
+    z = zz[::step, ::step]
+    zu = z_units[::step, ::step]
+    ok = bm[::step, ::step] & ~np.isnan(z)
+    px_m = dem["px"] * step * proj.unit_m
+    fill = np.where(np.isnan(z), np.nanmean(z) if np.isfinite(np.nanmean(z)) else 0.0, z)
+    gy, gx = np.gradient(fill, px_m)
+    slope_r = np.arctan(np.hypot(gx, gy) * 2)
+    aspect = np.arctan2(-gx, gy)
+    az, alt = math.radians(315), math.radians(45)
+    hs = np.clip(np.sin(alt) * np.cos(slope_r) + np.cos(alt) * np.sin(slope_r) * np.cos(az - aspect), 0, 1)
+    lo, hi = (np.nanpercentile(zu[ok], 1), np.nanpercentile(zu[ok], 99)) if ok.any() else (0, 1)
+    rgb = cm.terrain(colors.Normalize(lo, hi if hi > lo else lo + 1)(np.where(ok, zu, lo)))[..., :3]
+    rgba = np.zeros(z.shape + (4,), float)
+    rgba[..., :3] = np.clip(rgb * (0.45 + 0.55 * hs[..., None]), 0, 1)
+    rgba[..., 3] = np.where(ok, 0.85, 0.0)
+    tb = io.BytesIO()
+    plt.imsave(tb, rgba, format="png")
+    sl = slope[::step, ::step]
+    ins = inside[::step, ::step] & ~np.isnan(sl)
+    cls = [(2, "#1A7F4B"), (5, "#8BC34A"), (10, "#F2C200"), (15, "#F28C28"), (1e9, "#C1121F")]
+    srgba = np.zeros(sl.shape + (4,), float)
+    prev = -1
+    for lim, col in cls:
+        m = ins & (sl > prev) & (sl <= lim) if prev >= 0 else ins & (sl <= lim)
+        srgba[m] = colors.to_rgba(col, 0.72)
+        prev = lim
+    sb = io.BytesIO()
+    plt.imsave(sb, srgba, format="png")
+    xmin, ymin, xmax, ymax = dem["bbox"]
+    lon, lat = proj.inv(np.array([xmin, xmax, xmax, xmin], float), np.array([ymin, ymin, ymax, ymax], float))
+    quad = [(float(a), float(b)) for a, b in zip(np.atleast_1d(lon), np.atleast_1d(lat))]
+    return {"terrain_png": tb.getvalue(), "slope_png": sb.getvalue(), "quad": quad,
+            "contours": contour_folders(lines, proj, z_unit, max_vertices=150000, style_prefix="topo_"),
+            "z_unit": z_unit, "interval": interval, "zmin": float(lo), "zmax": float(hi), "crs": proj.label}
 
 
 def preview_png(dem, z_units, slope, inside, lines, z_unit, title):
@@ -657,6 +714,13 @@ def build_topography(site, epsg, z_unit="ft", interval=2.0, index_every=5, buffe
             z.writestr(fn, data)
     files[f"{safe}_Contour_Package.zip"] = allb.getvalue()
     table = [_cand_row(c, used_pct.get(i)) for i, c in enumerate(cands)]
+    try:
+        kmz = kmz_layers(dem, z_units, slope, inside, lines, proj, z_unit, interval)
+        kmz["geom"] = site["geometry"]
+        kmz["source"] = (f"{newest_used['source']} · {newest_used['project']} ({newest_used_year})" if newest_used
+                         else "USGS 3DEP seamless mosaic")
+    except Exception as exc:
+        kmz = {"error": str(exc)[:200]}
     return {"files": files, "png": png, "proj_label": proj.label, "epsg": proj.epsg, "unit_xy": unit_xy, "z_unit": z_unit,
             "interval": interval, "index_every": index_every, "n_lines": len(lines), "n_levels": len(levels),
             "zmin": float(np.nanmin(zin)) if zin.size else None, "zmax": float(np.nanmax(zin)) if zin.size else None,
@@ -665,7 +729,7 @@ def build_topography(site, epsg, z_unit="ft", interval=2.0, index_every=5, buffe
             "coverage": cover, "nodata_pct": nodata_pct, "px": dem["px"], "notes": dem["notes"] + rejected,
             "landxml_step": step, "table": table, "status": dem["status"], "warnings": warnings, "min_year": min_year,
             "newest_used": _cand_row(newest_used) if newest_used else None, "newest_used_year": newest_used_year,
-            "newest_any": _cand_row(newest_any) if newest_any else None}
+            "newest_any": _cand_row(newest_any) if newest_any else None, "kmz": kmz}
 
 
 def report_section(t):
