@@ -497,8 +497,12 @@ SMA_AGENCY = {
     "FWS": "Federal - Fish & Wildlife Service", "BOR": "Federal - Bureau of Reclamation", "BIA": "Tribal / Bureau of Indian Affairs",
     "DOD": "Federal - Department of Defense", "DOE": "Federal - Department of Energy", "USACE": "Federal - Army Corps of Engineers",
     "OTHFE": "Federal - other agency", "ST": "State land", "SLB": "State land board / trust land", "LG": "Local government",
-    "PVT": "Private", "PRI": "Private", "UND": "Undetermined", "UNK": "Undetermined",
+    "PVT": "Private", "PRI": "Private", "UND": "Private", "UNK": "Private",
 }
+# BLM's layer codes most private land as UND ("undetermined") or leaves it blank. Those areas are
+# reported together as "Private (not federal, state or tribal)", computed as the rest of the site,
+# which also avoids measuring the huge statewide UND polygons.
+PRIVATE_CODES = {"PVT", "PRI", "UND", "UNK", ""}
 SMA_COLOR = {"Federal": "#E0A100", "Tribal": "#8E44AD", "State": "#2F80ED", "Local": "#16A085", "Private": "#1A7F4B",
              "Undetermined": "#7F8C8D"}
 
@@ -549,6 +553,8 @@ def land_ownership(site):
         g = sg._esri_geometry(f.get("geometry"))
         if not g or not g.get("parts"):
             continue
+        if str(a.get("ADMIN_AGENCY_CODE") or "").strip().upper() in PRIVATE_CODES:
+            continue
         label = _sma_label(a.get("ADMIN_AGENCY_CODE"))
         acres = sg.area_in_site_acres(site, g["parts"], samples=60)
         if acres < 0.05:
@@ -563,7 +569,8 @@ def land_ownership(site):
     mapped_private = sum(d["acres"] for d in groups.values() if d["group"] == "Private")
     rest = max(total - public - mapped_private, 0.0)
     if rest >= 0.05:
-        d = groups.setdefault("Private", {"label": "Private", "group": "Private", "acres": 0.0, "units": set(), "rings": []})
+        d = groups.setdefault("Private", {"label": "Private (not federal, state or tribal)", "group": "Private", "acres": 0.0,
+                                          "units": set(), "rings": []})
         d["acres"] += rest
     rows = []
     for d in sorted(groups.values(), key=lambda d: -d["acres"]):
@@ -574,7 +581,7 @@ def land_ownership(site):
         rows.append(d)
     return {"rows": rows, "source": SMA_SOURCE,
             "public_pct": round(100 * public / total, 1) if total else 0,
-            "note": "Private acreage is the part of the site not mapped as public land by BLM's layer."}
+            "note": "Private acreage is the part of the site that BLM's layer does not map as federal, state or tribal land."}
 
 
 def ownership_guidance(own):
@@ -754,6 +761,9 @@ def _render_ownership(own, site, show_map=True):
                         "Managing unit": r.get("units") or ""} for r in own["rows"]])
     st.dataframe(df, use_container_width=True, hide_index=True,
                  column_config={"% of site": st.column_config.ProgressColumn(format="%.0f%%", min_value=0, max_value=100)})
+    if own["rows"] and all(r["group"] == "Private" for r in own["rows"]):
+        st.caption("No federal, state or tribal land mapped on the site: it is all private land, so use the parcel owners "
+                   "(or the county assessor) for lease or purchase talks.")
     if show_map and any(r.get("rings") for r in own["rows"]):
         from streamlit_folium import st_folium
         import folium
