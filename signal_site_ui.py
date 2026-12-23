@@ -78,7 +78,10 @@ def _restore_site_from_url():
     st.session_state["sel_lat"], st.session_state["sel_lon"] = site["centroid"]
     tech = payload.get("t")
     if tech:
-        st.session_state["signal_site_tech"] = tech
+        try:
+            st.session_state["signal_site_tech"] = tech
+        except Exception:
+            pass  # the Technology dropdown is already on the page; it keeps its own value
         try:
             st.caption(f"The app restarted, so **{site['name']}** was restored from the page link and its due diligence "
                        "is being re-run.")
@@ -299,7 +302,8 @@ def _run_dd(site, technology):
     st.session_state["signal_dd"] = dd
     st.session_state["signal_exports"] = None
     st.session_state["site_data"] = sg.compat_site_data(dd)
-    st.session_state["signal_site_tech"] = technology
+    # The Technology dropdown (key "signal_site_tech") already holds this value; setting a widget's
+    # key after it is drawn raises StreamlitWidgetAlreadyInstantiatedError.
     _remember_site(site, technology)
     return dd
 
