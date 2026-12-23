@@ -438,7 +438,27 @@ def finish_parcels(parcels, site):
     return parcels
 
 
-def land_cost(site, parcels, bench, nass, override=None):
+# USDA NASS "Land Values 2026 Summary" (released July 31, 2026), state averages in $/acre:
+# (farm real estate incl. buildings, cropland, pasture). Used when no county value is available.
+# Update each August from https://www.nass.usda.gov (Land Values Summary).
+STATE_LAND_VALUES_YEAR = 2026
+STATE_LAND_VALUES = {
+    "AL": (4250, 4650, 3500), "AR": (4350, 3850, 3500), "AZ": (4300, 8300, 980), "CA": (14100, 18430, 4250),
+    "CO": (2360, 2960, 1200), "CT": (14600, 23200, 13000), "DE": (9700, 9550, 7800), "FL": (9150, 11100, 7650),
+    "GA": (4950, 4670, 5100), "IA": (10100, 10700, 3800), "ID": (4750, 6170, 2500), "IL": (9250, 10200, 4300),
+    "IN": (9150, 8600, 2850), "KS": (3200, 3540, 2400), "KY": (5600, 6630, 4050), "LA": (3950, 3660, 3600),
+    "MA": (15200, 26600, 15400), "MD": (9950, 9250, 8300), "ME": (3400, 4700, 2700), "MI": (7000, 6600, 3200),
+    "MN": (6950, 7300, 2400), "MO": (5200, 5310, 2850), "MS": (3650, 4060, 3310), "MT": (1260, 1350, 940),
+    "NC": (5750, 5580, 6380), "ND": (2450, 2800, 1200), "NE": (4400, 6960, 1590), "NH": (6670, 10100, 8120),
+    "NJ": (17000, 17100, 15600), "NM": (735, 2090, 650), "NV": (1230, 3090, 870), "NY": (4500, 4150, 2040),
+    "OH": (9650, 10100, 4250), "OK": (2620, 2560, 2200), "OR": (3880, 4540, 1120), "PA": (8700, 9800, 4350),
+    "RI": (23600, 34300, 17500), "SC": (4900, 4100, 4500), "SD": (3100, 4770, 1400), "TN": (6500, 6400, 5910),
+    "TX": (3100, 2790, 2420), "UT": (3650, 6040, 2000), "VA": (6300, 6400, 5430), "VT": (4490, 4450, 2920),
+    "WA": (3800, 3540, 980), "WI": (6700, 7600, 3500), "WV": (3640, 4400, 2400), "WY": (1030, 2080, 770),
+}
+
+
+def land_cost(site, parcels, bench, nass, override=None, state_code=None):
     """Benchmarks in $/acre and the resulting cost for the site acreage."""
     acres = site["acres"]
     rows = []
@@ -456,6 +476,13 @@ def land_cost(site, parcels, bench, nass, override=None):
     for k in ("county", "cropland", "pasture"):
         if nass and k in nass:
             rows.append((nass[k]["label"], round(nass[k]["value"], 0), "USDA NASS Quick Stats"))
+    sv = STATE_LAND_VALUES.get(str(state_code or "").upper())
+    if sv and not any(nass and k in nass for k in ("county", "cropland", "pasture")):
+        state = sg.STATE_NAMES.get(str(state_code).upper(), state_code)
+        src = f"USDA NASS Land Values {STATE_LAND_VALUES_YEAR} Summary (state average)"
+        rows.append((f"{state} pasture, state average {STATE_LAND_VALUES_YEAR}", sv[2], src))
+        rows.append((f"{state} farm real estate (land + buildings), state average {STATE_LAND_VALUES_YEAR}", sv[0], src))
+        rows.append((f"{state} cropland, state average {STATE_LAND_VALUES_YEAR}", sv[1], src))
     if override:
         rows.append(("Your $/acre", round(override, 0), "User input"))
     if not rows:
@@ -786,7 +813,7 @@ def _render_ownership(own, site, show_map=True):
         st.markdown(t)
 
 
-def _render_cost(site, parcels, res, nass_key):
+def _render_cost(site, parcels, res, nass_key, state_code=None):
     st.markdown('<div class="section-title">Land cost</div>', unsafe_allow_html=True)
     l1, l2 = st.columns(2)
     with l1:
@@ -794,7 +821,7 @@ def _render_cost(site, parcels, res, nass_key):
                                    help="From a broker, a recent comparable or an offer. Leave 0 to use the public benchmarks.")
     with l2:
         lease = st.number_input("Lease rate to budget ($/acre/year, optional)", min_value=0, value=0, step=50, key="signal_l_lease")
-    cost = land_cost(site, parcels, res["bench"], res["nass"], override or None)
+    cost = land_cost(site, parcels, res["bench"], res["nass"], override or None, state_code)
     if cost.get("rows"):
         st.markdown(
             f'<div style="border:1px solid #E7E0DB;border-left:4px solid {RED};border-radius:10px;padding:12px 16px;'
@@ -808,6 +835,11 @@ def _render_cost(site, parcels, res, nass_key):
         st.dataframe(bdf, use_container_width=True, hide_index=True,
                      column_config={"$/acre": st.column_config.NumberColumn(format="$%.0f"),
                                     "Cost for site": st.column_config.NumberColumn(format="$%.0f")})
+        if any(str(r[2]).startswith("USDA NASS Land Values") for r in cost["rows"]):
+            st.caption(f"State averages from USDA's Land Values {STATE_LAND_VALUES_YEAR} Summary: farmland value, not what "
+                       "a developer pays. Large solar / BESS / data-center tracts near transmission often sell above it. For "
+                       "county-level values add a free **NASS_API_KEY** (quickstats.nass.usda.gov/api) in Streamlit Secrets, "
+                       "or enter a broker or comparable-sale price above.")
     else:
         st.caption("No land values yet. Enter a $/acre above, or add a free **NASS_API_KEY** "
                    "(quickstats.nass.usda.gov/api) in Streamlit Secrets for USDA county and state land values.")
@@ -937,7 +969,7 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
         else:
             st.warning("No parcels were returned for this site. Land ownership and land cost below still apply.")
         _render_ownership(own, site)
-        cost, lease = _render_cost(site, [], res, nass_key)
+        cost, lease = _render_cost(site, [], res, nass_key, state_code)
         result = dict(res, site=site, cost=cost, owners={}, lease_rate=lease or None, state_note=STATE_NOTES.get(state_code, ""))
         if STATE_NOTES.get(state_code):
             st.info(STATE_NOTES[state_code])
@@ -956,7 +988,7 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
                                    help="From a broker, a recent comparable or an offer. Leave 0 to use the public benchmarks.")
     with l2:
         lease = st.number_input("Lease rate to budget ($/acre/year, optional)", min_value=0, value=0, step=50, key="signal_l_lease")
-    cost = land_cost(site, parcels, res["bench"], res["nass"], override or None)
+    cost = land_cost(site, parcels, res["bench"], res["nass"], override or None, state_code)
     owners = {}
     for p in parcels:
         o = p.get("owner") or "Owner not returned"
