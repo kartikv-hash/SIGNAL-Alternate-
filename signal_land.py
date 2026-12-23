@@ -934,7 +934,7 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
         st.markdown(" · ".join(f"[{t}]({u})" for t, u in county_links(county_full, state_name)))
         try:
             ui.set_extra_section("L", report_section(result))
-            st.caption("Added to the site report and Excel workbook (rebuild the exports in **S** to include it).")
+            st.caption("Added to the site report, Excel workbook and the complete site KMZ (build them in **S**).")
         except Exception as exc:
             st.caption(f"Report section not updated: {exc}")
         return
@@ -1047,6 +1047,6 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
     result = dict(res, site=site, cost=cost, owners=owners, lease_rate=lease or None, state_note=STATE_NOTES.get(state_code, ""))
     try:
         ui.set_extra_section("L", report_section(result))
-        st.caption("Added to the site report and Excel workbook (rebuild the exports in **S** to include it).")
+        st.caption("Added to the site report, Excel workbook and the complete site KMZ (build them in **S**).")
     except Exception as exc:
         st.caption(f"Report section not updated: {exc}")
