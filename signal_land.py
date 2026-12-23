@@ -766,6 +766,99 @@ def _money(v):
     return f"${v:,.0f}" if v else "—"
 
 
+def _render_parcel_sources(site, county_full, state_name, open_=False):
+    """Upload a county parcel file, use a public county parcel layer, or search ArcGIS Online for one."""
+    import signal_parcel_files as pf
+    extra = st.session_state.get("signal_l_extra")
+    if extra and extra.get("geom") != site["geometry"]:
+        extra = st.session_state["signal_l_extra"] = None
+    label = "Add parcels from a county file or GIS layer" + (f" · using {extra['source']}" if extra else "")
+    with st.expander(label, expanded=open_ and not extra):
+        st.caption("For counties without a free statewide layer: get the parcel file from the county GIS / tax assessor "
+                   "office (or a county download from Regrid or LandRecords), or use the county's public ArcGIS parcel layer.")
+        t_up, t_url, t_find = st.tabs(["Upload a parcel file", "Paste a parcel layer link", "Search public layers"])
+        loaded = None
+        with t_up:
+            up = st.file_uploader("Zipped shapefile (.zip), GeoJSON, KML or KMZ", type=["zip", "geojson", "json", "kml", "kmz"],
+                                  key="signal_l_upload")
+            if up is not None:
+                fid = f"{up.name}:{up.size}"
+                if st.session_state.get("signal_l_upload_id") != fid:
+                    try:
+                        with st.spinner("Reading the parcel file…"):
+                            feats, fmt = pf.read_parcel_file(up.name, up.getvalue(), site)
+                        st.session_state["signal_l_upload_id"] = fid
+                        if not feats:
+                            st.warning("The file was read, but none of its parcels touch the site. Check that it covers this "
+                                       "county and has a .prj (coordinate system) file.")
+                        else:
+                            loaded = (feats, f"Uploaded {fmt}: {up.name}", False)
+                    except Exception as exc:
+                        st.error(f"Could not read the file: {exc}")
+        with t_url:
+            url = st.text_input("ArcGIS parcel layer link", key="signal_l_layer_url",
+                                placeholder="https://…/FeatureServer/0 or …/MapServer/0")
+            if st.button("Load parcels from this layer", key="signal_l_layer_go", disabled=not url):
+                try:
+                    with st.spinner("Loading parcels from the county layer…"):
+                        lyr = pf.normalise_layer_url(url)
+                        feats, trunc = pf.layer_features(lyr, site)
+                    if feats:
+                        loaded = (feats, f"County GIS layer: {lyr}", trunc)
+                    else:
+                        st.warning("The layer answered, but returned no parcels at this site.")
+                except Exception as exc:
+                    st.error(f"Could not load that layer: {exc}")
+        with t_find:
+            st.caption(f"Searches ArcGIS Online for public parcel layers covering the site ({county_full}, {state_name}).")
+            if st.button("Search public parcel layers", key="signal_l_layer_search"):
+                with st.spinner("Searching for public parcel layers…"):
+                    cands = pf.discover_layers(site, county_full, state_name)
+                    feats, lyr, cand, trunc, errs = pf.try_layers(cands, site) if cands else ([], None, None, False, [])
+                if feats:
+                    loaded = (feats, f"Public parcel layer: {cand['title']} ({cand['owner']})", trunc)
+                    st.success(f"Found parcels in **{cand['title']}**.")
+                else:
+                    st.warning("No public parcel layer with parcels at this site was found"
+                               + (f" ({len(cands)} layer(s) checked)." if cands else ".")
+                               + " Many rural counties publish parcels only through qPublic / Beacon, which has no open "
+                                 "data access: ask the county assessor for a shapefile, or use a paid county download.")
+                    for e in errs[:4]:
+                        st.caption(e)
+        if loaded:
+            feats, src, trunc = loaded
+            st.session_state["signal_l_extra"] = {"geom": site["geometry"], "parcels": pf.to_parcels(feats, src),
+                                                  "source": src, "truncated": trunc}
+            st.session_state["signal_l_result"] = None
+            st.success(f"{len(feats)} parcel(s) loaded from {src}.")
+            st.rerun()
+        if extra:
+            st.caption(f"Using {len(extra['parcels'])} parcel(s) from {extra['source']}.")
+            if st.button("Stop using these parcels", key="signal_l_extra_clear"):
+                st.session_state["signal_l_extra"] = None
+                st.session_state["signal_l_result"] = None
+                st.session_state.pop("signal_l_upload_id", None)
+                st.rerun()
+
+
+def _parcel_kmz_button(dd, site, res, parcels):
+    try:
+        import signal_exports as sx
+        import signal_kmz as K
+        land = dict(res, parcels=parcels)
+        data, manifest = K.build_site_kmz(dd, ["site", "parcels", "ownership"], land=land)
+        c1, c2 = st.columns([1, 2])
+        with c1:
+            st.download_button("Download parcels as KMZ", data, file_name=f"{sx.safe_name(site['name'])}_Parcels.kmz",
+                               mime="application/vnd.google-earth.kmz", type="primary", use_container_width=True,
+                               key="signal_l_kmz")
+        with c2:
+            st.caption(f"{len(parcels)} parcel(s) with owner, APN, acres and values in each parcel's pop-up, plus the site "
+                       "boundary. For everything in one file (terrain, wetlands, grid, FAA, FCC…) use **Complete site KMZ** in S.")
+    except Exception as exc:
+        st.caption(f"Parcel KMZ not available: {exc}")
+
+
 @_cache(ttl=7 * 24 * 3600, show_spinner=False)
 def _cached_ownership(geom_json, bbox, centroid, acres, version=2):
     site = {"geometry": json.loads(geom_json), "bbox": tuple(bbox), "centroid": tuple(centroid), "acres": acres}
@@ -882,6 +975,8 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
         n_pts = st.select_slider("Parceled check points", [4, 8, 16, 25], value=16 if not has_state else 8,
                                  key="signal_l_points", disabled=not (key and enrich))
 
+    _render_parcel_sources(site, county_full, state_name, open_=not has_state and not key)
+
     res = st.session_state.get("signal_l_result")
     stale = (not res or res.get("geom") != site["geometry"] or res.get("enrich") != enrich
              or res.get("v") != LAND_RESULT_VERSION)
@@ -931,6 +1026,12 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
                         target["raw"] = {**(target.get("raw") or {}), **{f"parceled.{k}": v for k, v in (pr.get("raw") or {}).items()}}
             else:
                 parcels = precs
+        extra = st.session_state.get("signal_l_extra")
+        if extra and extra.get("geom") == site["geometry"] and extra.get("parcels"):
+            parcels = [dict(p) for p in extra["parcels"]]
+            source = [extra["source"]] + [s_ for s_ in source if s_.startswith("Parceled")]
+            if extra.get("truncated"):
+                notes.append("The parcel layer returned its maximum number of records; large sites may be missing parcels.")
         parcels = finish_parcels(parcels, site)
         bench, nass = None, {}
         if has_state:
@@ -964,9 +1065,10 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
         st.caption(f"Note: {n}")
     if not parcels:
         if not has_state and not key:
-            st.info(f"Owner names and APNs need a parcel source. {state_name or 'This state'} has no free statewide parcel "
-                    "layer, so add **PARCELED_API_KEY** in Streamlit Secrets (Manage app → Settings → Secrets) to list "
-                    "every parcel. Land ownership and land cost below work without it.")
+            st.info(f"Parcels need a parcel source. {state_name or 'This state'} has no free statewide parcel layer: use "
+                    "**Add parcels from a county file or GIS layer** above (upload the county's parcel file, paste its "
+                    "public parcel-layer link, or search for one), or add **PARCELED_API_KEY** in Streamlit Secrets. "
+                    "Land ownership and land cost below work without parcels.")
         else:
             st.warning("No parcels were returned for this site. Land ownership and land cost below still apply.")
         _render_ownership(own, site)
@@ -1017,6 +1119,7 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
 
     st_folium(_map(site, parcels), height=520, use_container_width=True, key="signal_l_map", returned_objects=[])
     st.caption(f"Source: {res['source']}. Parcel lines are approximate; a survey sets the legal boundary.")
+    _parcel_kmz_button(dd, site, res, parcels)
     _render_ownership(own, site, show_map=False)
 
     t1, t2, t3, t4, t5 = st.tabs(["Parcels (APN & details)", "Land cost", "Owners & contacts", "How to secure the land", "All parcel fields"])
