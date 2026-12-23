@@ -500,28 +500,34 @@ def report_section(faa, fcc):
 
 LAYERS = [
     # (group, key, label, default)
-    ("Site", "site", "Site boundary + due-diligence report", True),
-    ("Terrain", "terrain", "Terrain shading (elevation)", True),
+    ("Site", "site", "Site boundary + report", True),
+    ("Terrain", "terrain", "Terrain shading", True),
     ("Terrain", "slope", "Slope classes", False),
     ("Terrain", "contours", "Contours with elevations", True),
     ("Environmental", "wetlands", "Wetlands (NWI)", True),
-    ("Environmental", "streams", "Streams and rivers (NHD)", True),
+    ("Environmental", "streams", "Streams and rivers", True),
     ("Environmental", "flood", "FEMA floodplains", True),
-    ("Environmental", "habitat", "Critical habitat (USFWS)", True),
+    ("Environmental", "habitat", "Critical habitat", True),
     ("Grid", "transmission", "Transmission lines", True),
     ("Grid", "substations", "Substations", True),
-    ("Land", "parcels", "Land parcels + owner information", True),
-    ("Land", "ownership", "Land ownership (BLM / state / private)", True),
-    ("FAA", "airports", "Airports, heliports and runways", True),
-    ("FAA", "part77", "Part 77 notice zones (20,000 ft / 5,000 ft)", True),
-    ("FAA", "obstacles", "Obstacles (Digital Obstacle File)", True),
-    ("FAA", "airspace", "Class B / C / D / E airspace", True),
-    ("FAA", "sua", "Special use airspace (MOA, restricted)", True),
-    ("FAA", "uas", "UAS facility map ceilings", False),
-    ("FCC", "towers", "Antenna structures and towers (ASR, cell, microwave, AM/FM)", True),
-    ("FCC", "broadband", "Fixed broadband / fiber by hexagon (FCC BDC)", True),
-    ("Market", "competitors", "Competing projects (from A)", True),
+    ("Land", "parcels", "Parcels + owners", True),
+    ("Land", "ownership", "Federal / state land", True),
+    ("FAA", "airports", "Airports and runways", True),
+    ("FAA", "part77", "Part 77 notice zones", True),
+    ("FAA", "obstacles", "Obstacles (DOF)", True),
+    ("FAA", "airspace", "Class B–E airspace", True),
+    ("FAA", "sua", "Special use airspace", True),
+    ("FAA", "uas", "Drone (UAS) ceilings", False),
+    ("FCC", "towers", "Towers and antennas", True),
+    ("FCC", "broadband", "Broadband / fiber", True),
+    ("Market", "competitors", "Competing projects", True),
 ]
+GROUP_ICONS = {"Site": ":material/location_on:", "Terrain": ":material/landscape:", "Environmental": ":material/eco:",
+               "Grid": ":material/bolt:", "Land": ":material/home_work:", "FAA": ":material/flight:",
+               "FCC": ":material/cell_tower:", "Market": ":material/solar_power:"}
+GROUP_SHORT = {"Site": "Site", "Terrain": "Terrain", "Environmental": "Environmental", "Grid": "Grid",
+               "Land": "Land", "FAA": "FAA aviation", "FCC": "FCC telecom", "Market": "Competitors"}
+PICKER_COLUMNS = [["Site", "Terrain", "Land"], ["Environmental", "Grid"], ["FAA"], ["FCC", "Market"]]
 GROUP_TITLES = {"Site": "1 · Site and due diligence", "Terrain": "2 · Terrain and contours",
                 "Environmental": "3 · Environmental constraints", "Grid": "4 · Grid: transmission and substations",
                 "Land": "5 · Land parcels and ownership", "FAA": "6 · FAA aviation", "FCC": "7 · FCC telecom and broadband",
@@ -1091,27 +1097,33 @@ def render_kmz_builder(site, dd):
         "ownership": (bool(land and (land.get("ownership") or {}).get("rows")), "Run **L · Land** for this site"),
         "competitors": (bool(comps), "Open **A · Alternatives** for this site"),
     }
+    hints = {"Terrain": "Click **Generate contours** in Topography above to add these.",
+             "Land": "Run the **L** tab for this site to add these.",
+             "Market": "Open the **A** tab for this site to add this."}
     sel = []
-    groups = []
-    for g, *_ in LAYERS:
-        if g not in groups:
-            groups.append(g)
     allon = st.toggle("Select every available layer", value=True, key="signal_kmz_all")
-    cols = st.columns(4)
-    for i, g in enumerate(groups):
-        with cols[i % 4]:
-            t = GROUP_TITLES[g].split(" · ")[1]
-            st.markdown(f"**{t[0].upper() + t[1:]}**")
-            for grp, key, label, default in LAYERS:
-                if grp != g:
-                    continue
-                ok, hint = avail.get(key, (True, ""))
-                v = st.checkbox(label, value=(allon or default) and ok, disabled=not ok, key=f"signal_kmz_{key}_{int(allon)}",
-                                help=None if ok else hint)
-                if not ok:
-                    st.caption(f"↳ {hint}")
-                if v:
-                    sel.append(key)
+    cols = st.columns(4, gap="small")
+    for col, col_groups in zip(cols, PICKER_COLUMNS):
+        with col:
+            for g in col_groups:
+                with st.container(border=True):
+                    st.markdown(f"{GROUP_ICONS[g]} **{GROUP_SHORT[g]}**")
+                    missing = False
+                    for grp, key, label, default in LAYERS:
+                        if grp != g:
+                            continue
+                        ok, _ = avail.get(key, (True, ""))
+                        if not ok:
+                            missing = True
+                            st.markdown(f'<div style="color:#9CA3AF;font-size:14px;margin:2px 0 6px 2px">'
+                                        f'<span style="display:inline-block;width:14px;height:14px;border:1.5px solid #D1D5DB;'
+                                        f'border-radius:3px;margin-right:8px;vertical-align:-2px"></span>{html.escape(label)}</div>',
+                                        unsafe_allow_html=True)
+                            continue
+                        if st.checkbox(label, value=allon or default, key=f"signal_kmz_{key}_{int(allon)}"):
+                            sel.append(key)
+                    if missing and g in hints:
+                        st.caption(hints[g])
     if st.button("Build complete KMZ", type="primary", key="signal_kmz_build"):
         faa, fcc = ff.get("faa"), ff.get("fcc")
         need_faa = any(k in sel for k in ("airports", "part77", "obstacles", "airspace", "sua", "uas"))
