@@ -530,6 +530,7 @@ SMA_AGENCY = {
 # reported together as "Private (not federal, state or tribal)", computed as the rest of the site,
 # which also avoids measuring the huge statewide UND polygons.
 PRIVATE_CODES = {"PVT", "PRI", "UND", "UNK", ""}
+LAND_RESULT_VERSION = 2   # bump when the land result format changes, so saved results are rebuilt
 SMA_COLOR = {"Federal": "#E0A100", "Tribal": "#8E44AD", "State": "#2F80ED", "Local": "#16A085", "Private": "#1A7F4B",
              "Undetermined": "#7F8C8D"}
 
@@ -766,7 +767,7 @@ def _money(v):
 
 
 @_cache(ttl=7 * 24 * 3600, show_spinner=False)
-def _cached_ownership(geom_json, bbox, centroid, acres):
+def _cached_ownership(geom_json, bbox, centroid, acres, version=2):
     site = {"geometry": json.loads(geom_json), "bbox": tuple(bbox), "centroid": tuple(centroid), "acres": acres}
     return land_ownership(site)
 
@@ -830,11 +831,9 @@ def _render_cost(site, parcels, res, nass_key, state_code=None):
             f'{_money(cost["cost_high"])} (high, ${cost["high"]:,.0f}/ac)'
             + (f'<br><b>Lease budget:</b> ${lease * cost["acres"]:,.0f} per year at ${lease:,.0f}/acre/year' if lease else "")
             + '</div>', unsafe_allow_html=True)
-        bdf = pd.DataFrame(cost["rows"], columns=["Benchmark", "$/acre", "Source"])
-        bdf["Cost for site"] = (bdf["$/acre"] * cost["acres"]).round(-3)
-        st.dataframe(bdf, use_container_width=True, hide_index=True,
-                     column_config={"$/acre": st.column_config.NumberColumn(format="$%.0f"),
-                                    "Cost for site": st.column_config.NumberColumn(format="$%.0f")})
+        bdf = pd.DataFrame([{"Benchmark": b, "$/acre": f"${v:,.0f}", "Cost for site": f"${round(v * cost['acres'], -3):,.0f}",
+                             "Source": src} for b, v, src in cost["rows"]])
+        st.dataframe(bdf, use_container_width=True, hide_index=True)
         if any(str(r[2]).startswith("USDA NASS Land Values") for r in cost["rows"]):
             st.caption(f"State averages from USDA's Land Values {STATE_LAND_VALUES_YEAR} Summary: farmland value, not what "
                        "a developer pays. Large solar / BESS / data-center tracts near transmission often sell above it. For "
@@ -884,7 +883,8 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
                                  key="signal_l_points", disabled=not (key and enrich))
 
     res = st.session_state.get("signal_l_result")
-    stale = not res or res.get("geom") != site["geometry"] or res.get("enrich") != enrich
+    stale = (not res or res.get("geom") != site["geometry"] or res.get("enrich") != enrich
+             or res.get("v") != LAND_RESULT_VERSION)
     if st.button("Find parcels and land cost", type="primary", key="signal_l_run") or stale:
         parcels, notes, source = [], [], []
         ownership = None
@@ -944,7 +944,8 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
             except Exception as exc:
                 notes.append(f"USDA NASS: {str(exc)[:120]}")
         res = {"geom": site["geometry"], "enrich": enrich, "parcels": parcels, "bench": bench, "nass": nass,
-               "notes": notes, "source": " + ".join(source) or "no parcel source", "ownership": ownership}
+               "notes": notes, "source": " + ".join(source) or "no parcel source", "ownership": ownership,
+               "v": LAND_RESULT_VERSION}
         st.session_state["signal_l_result"] = res
         zoning = next((p.get("zoning") for p in parcels if p.get("zoning")), None)
         if zoning and dd:
@@ -1026,16 +1027,14 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
                  "Last sale": p.get("sale_date"), "Sale price": p.get("sale_price"), "Land use": p.get("land_use"),
                  "Zoning": p.get("zoning"), "Property address": p.get("situs"), "Tax year": p.get("tax_year")} for p in parcels]
         df = pd.DataFrame(rows).dropna(axis=1, how="all")
-        money = {c: st.column_config.NumberColumn(format="$%.0f") for c in ["Land value", "Improvements", "Total value", "Land $/acre", "Sale price"] if c in df}
+        money = {c: st.column_config.NumberColumn(format="dollar") for c in ["Land value", "Improvements", "Total value", "Land $/acre", "Sale price"] if c in df}
         st.dataframe(df, use_container_width=True, hide_index=True, column_config=money)
         st.caption("APNs are labelled on the map. Values are the county's assessed / appraised values for the tax year shown.")
     with t2:
         if cost.get("rows"):
-            bdf = pd.DataFrame(cost["rows"], columns=["Benchmark", "$/acre", "Source"])
-            bdf["Cost for site"] = (bdf["$/acre"] * cost["acres"]).round(-3)
-            st.dataframe(bdf, use_container_width=True, hide_index=True,
-                         column_config={"$/acre": st.column_config.NumberColumn(format="$%.0f"),
-                                        "Cost for site": st.column_config.NumberColumn(format="$%.0f")})
+            bdf = pd.DataFrame([{"Benchmark": b, "$/acre": f"${v:,.0f}", "Cost for site": f"${round(v * cost['acres'], -3):,.0f}",
+                                 "Source": src} for b, v, src in cost["rows"]])
+            st.dataframe(bdf, use_container_width=True, hide_index=True)
             st.caption("Low and high are the lowest and highest benchmarks; mid is their median (or your own $/acre). "
                        "Assessor values in agricultural use are often well below market; solar / storage developers usually pay a premium.")
         if not res["nass"] and not nass_key:
