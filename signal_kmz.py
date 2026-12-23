@@ -887,7 +887,8 @@ def build_site_kmz(dd, selected, faa=None, fcc=None, topo=None, land=None, comps
             ["comp_solar", "comp_wind", "comp_bess", "comp_other"])
         add("Market", "Solar project footprints (USGS USPVDB)", [
             _placemark(f.get("name") or "Solar footprint", "fp", _poly_kml(f["rings"]),
-                       [("Name", f.get("name")), ("MW (AC)", f.get("mw")), ("Year", f.get("year"))])
+                       [("Name", f.get("name")), ("MW (AC)", f.get("mw_ac")), ("MW (DC)", f.get("mw_dc")), ("Year", f.get("year")),
+                        ("Acres", f.get("acres"))])
             for f in comps.get("solar_fp", [])[:400] if f.get("rings")], ["fp"])
 
     # Document
