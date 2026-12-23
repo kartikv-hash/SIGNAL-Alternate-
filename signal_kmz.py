@@ -522,9 +522,8 @@ LAYERS = [
     ("FCC", "broadband", "Broadband / fiber", True),
     ("Market", "competitors", "Competing projects", True),
 ]
-GROUP_ICONS = {"Site": ":material/location_on:", "Terrain": ":material/landscape:", "Environmental": ":material/eco:",
-               "Grid": ":material/bolt:", "Land": ":material/home_work:", "FAA": ":material/flight:",
-               "FCC": ":material/cell_tower:", "Market": ":material/solar_power:"}
+GROUP_ICONS = {"Site": "📍", "Terrain": "⛰️", "Environmental": "🌿", "Grid": "⚡", "Land": "🏡", "FAA": "✈️",
+               "FCC": "📡", "Market": "☀️"}
 GROUP_SHORT = {"Site": "Site", "Terrain": "Terrain", "Environmental": "Environmental", "Grid": "Grid",
                "Land": "Land", "FAA": "FAA aviation", "FCC": "FCC telecom", "Market": "Competitors"}
 PICKER_COLUMNS = [["Site", "Terrain", "Land"], ["Environmental", "Grid"], ["FAA"], ["FCC", "Market"]]
@@ -1107,7 +1106,9 @@ def render_kmz_builder(site, dd):
         with col:
             for g in col_groups:
                 with st.container(border=True):
-                    st.markdown(f"{GROUP_ICONS[g]} **{GROUP_SHORT[g]}**")
+                    st.markdown(f'<div style="font-size:16px;font-weight:700;color:#111827;margin-bottom:4px">'
+                                f'<span style="font-size:20px;margin-right:6px">{GROUP_ICONS[g]}</span>{html.escape(GROUP_SHORT[g])}</div>',
+                                unsafe_allow_html=True)
                     missing = False
                     for grp, key, label, default in LAYERS:
                         if grp != g:
