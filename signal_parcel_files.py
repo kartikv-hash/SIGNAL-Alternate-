@@ -409,3 +409,168 @@ def to_parcels(features, source):
             rec["apn"] = str(attrs.get("name") or attrs.get("Name") or attrs.get("OBJECTID") or attrs.get("FID") or "") or None
         out.append(rec)
     return out
+
+
+# ============================================================
+# Regrid: nationwide parcels (Parcel API area search + parcel map tiles)
+# ============================================================
+# One Regrid token (Streamlit Secrets: REGRID_API_KEY) gives:
+#   * parcel outlines + owner / APN / values for every parcel inside the site (POST /api/v2/parcels/area)
+#   * a nationwide parcel-line map layer (raster tiles) for every map in SIGNAL
+# Each area request is limited to 80 sq mi and 1,000 parcels, so large sites are split into pieces.
+# Each parcel returned counts against the Regrid plan's record quota.
+
+REGRID_AREA = ["https://app.regrid.com/api/v2/parcels/area", "https://app.regrid.com/api/v2/area"]
+REGRID_TILE_URL = "https://tiles.regrid.com/api/v1/parcels/{z}/{x}/{y}.png?token="
+REGRID_MAX_SQMI = 75.0
+REGRID_LIMIT = 1000
+
+
+def regrid_token():
+    import os
+    for name in ("REGRID_API_KEY", "REGRID_TOKEN"):
+        try:
+            import streamlit as st
+            v = str(st.secrets.get(name, "")).strip().strip("\"'")
+        except Exception:
+            v = ""
+        v = v or os.environ.get(name, "")
+        if v:
+            return v
+    return ""
+
+
+def add_regrid_tiles(m, token=None, show=True):
+    """Add Regrid's nationwide parcel lines to a folium map (visible from about zoom 13)."""
+    token = token or regrid_token()
+    if not token:
+        return False
+    import folium
+    folium.TileLayer(REGRID_TILE_URL + token, attr="Parcels © Regrid", name="Parcels (Regrid, nationwide)",
+                     overlay=True, control=True, show=show, max_zoom=21, opacity=0.9).add_to(m)
+    return True
+
+
+def _regrid_post(geom, token, limit, count_only=False):
+    body = {"token": token, "geojson": {"type": "Feature", "geometry": geom, "properties": {}},
+            "limit": 1 if count_only else limit, "return_geometry": not count_only}
+    if count_only:
+        body["return_count"] = True
+    last = None
+    for url in REGRID_AREA:
+        r = requests.post(url, json=body, headers=sg.HEADERS, timeout=90)
+        if r.status_code == 404:
+            last = f"{url} not found"
+            continue
+        if r.status_code in (401, 403):
+            raise RuntimeError("Regrid refused the token: check REGRID_API_KEY in Streamlit Secrets and that the plan "
+                               "includes the Parcel API.")
+        if r.status_code == 429:
+            raise RuntimeError("Regrid rate limit or record quota reached: try again later or upgrade the plan.")
+        r.raise_for_status()
+        j = r.json()
+        if isinstance(j, dict) and j.get("error"):
+            raise RuntimeError(f"Regrid: {str(j['error'])[:160]}")
+        feats = ((j.get("parcels") or {}).get("features")) if isinstance(j.get("parcels"), dict) else j.get("features")
+        return feats or [], j.get("count")
+    raise RuntimeError(f"Regrid area endpoint unavailable ({last})")
+
+
+class _Box:
+    """Minimal stand-in for a shapely polygon (used when shapely is not installed): an axis-aligned box."""
+    def __init__(self, minx, miny, maxx, maxy):
+        self.bounds = (minx, miny, maxx, maxy)
+        self.area = (maxx - minx) * (maxy - miny)
+        self.is_empty = self.area <= 0
+
+    def intersection(self, other):
+        a, b = self.bounds, other.bounds
+        return _Box(max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3]))
+
+    @property
+    def geojson(self):
+        x0, y0, x1, y1 = self.bounds
+        return {"type": "Polygon", "coordinates": [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]]}
+
+
+def _to_geojson(piece):
+    if isinstance(piece, _Box):
+        return piece.geojson
+    from shapely.geometry import mapping
+    return mapping(piece)
+
+
+def _cells(shp, max_sqmi):
+    """Split a polygon (shapely, or _Box) into grid pieces of at most max_sqmi each."""
+    try:
+        from shapely.geometry import box
+    except Exception:
+        box = _Box
+    minx, miny, maxx, maxy = shp.bounds
+    lat = (miny + maxy) / 2
+    w_mi = (maxx - minx) * 69.17 * math.cos(math.radians(lat))
+    h_mi = (maxy - miny) * 69.0
+    n = max(1, math.ceil(w_mi * h_mi / max_sqmi))
+    k = max(1, math.ceil(math.sqrt(n)))
+    out = []
+    for i in range(k):
+        for j in range(k):
+            cell = box(minx + i * (maxx - minx) / k, miny + j * (maxy - miny) / k,
+                       minx + (i + 1) * (maxx - minx) / k, miny + (j + 1) * (maxy - miny) / k)
+            piece = shp.intersection(cell)
+            if not piece.is_empty and piece.area > 0:
+                out.append(piece)
+    return out
+
+
+def _sqmi(piece):
+    minx, miny, maxx, maxy = piece.bounds
+    return piece.area * 69.17 * 69.0 * math.cos(math.radians((miny + maxy) / 2))
+
+
+def _regrid_features(features):
+    out = []
+    for f in features:
+        props = f.get("properties") or {}
+        attrs = dict(props.get("fields") or {})
+        if props.get("headline") and "address" not in attrs:
+            attrs["headline"] = props["headline"]
+        g = f.get("geometry") or {}
+        polys = [g["coordinates"]] if g.get("type") == "Polygon" else g.get("coordinates", []) if g.get("type") == "MultiPolygon" else []
+        rings = [[(float(p[0]), float(p[1])) for p in r] for poly in polys for r in poly]
+        if rings:
+            out.append((attrs, rings))
+    return out
+
+
+def regrid_parcels(site, token, max_calls=80, progress=None):
+    """Every Regrid parcel touching the site. Returns (features [(attrs, rings)], info dict)."""
+    try:
+        from shapely.geometry import shape
+        shp = shape(site["geometry"]).buffer(0)
+    except Exception:   # no shapely: search the site's bounding box (parcels outside the site are dropped later)
+        shp = _Box(*site["bbox"])
+    queue = [(p, 0) for p in _cells(shp, REGRID_MAX_SQMI)]
+    found, calls, split = {}, 0, 0
+    total_pieces = len(queue)
+    while queue and calls < max_calls:
+        piece, depth = queue.pop(0)
+        _, count = _regrid_post(_to_geojson(piece), token, REGRID_LIMIT, count_only=True)
+        calls += 1
+        if count is not None and count >= REGRID_LIMIT and depth < 4:
+            sub = _cells(piece, max(_sqmi(piece) / 4.0, 0.01))  # ~4 pieces
+            if len(sub) > 1:
+                queue.extend((s_, depth + 1) for s_ in sub)
+                total_pieces += len(sub) - 1
+                split += 1
+                continue
+        feats, _ = _regrid_post(_to_geojson(piece), token, REGRID_LIMIT)
+        calls += 1
+        for f in feats:
+            fields = (f.get("properties") or {}).get("fields") or {}
+            key = fields.get("ll_uuid") or fields.get("ogc_fid") or f.get("id") or json.dumps(f.get("geometry"))[:200]
+            found[key] = f
+        if progress:
+            progress(min(0.99, (total_pieces - len(queue)) / max(total_pieces, 1)))
+    info = {"calls": calls, "pieces": total_pieces, "complete": not queue, "records": len(found)}
+    return _regrid_features(list(found.values())), info
