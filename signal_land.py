@@ -778,8 +778,9 @@ def _render_parcel_sources(site, county_full, state_name, open_=False):
     """Upload a county parcel file, use a public county parcel layer, or search ArcGIS Online for one."""
     import signal_parcel_files as pf
     extra = st.session_state.get("signal_l_extra")
-    if extra and extra.get("geom") != site["geometry"]:
-        extra = st.session_state["signal_l_extra"] = None
+    if extra and (extra.get("geom") != site["geometry"] or extra.get("v") != 2):
+        extra = st.session_state["signal_l_extra"] = None   # other site, or loaded before parcel checks existed
+        st.session_state["signal_l_result"] = None
     label = "Add parcels from a county file or GIS layer" + (f" · using {extra['source']}" if extra else "")
     with st.expander(label, expanded=open_ and not extra):
         st.caption("For counties without a free statewide layer: get the parcel file from the county GIS / tax assessor "
@@ -796,9 +797,12 @@ def _render_parcel_sources(site, county_full, state_name, open_=False):
                         with st.spinner("Reading the parcel file…"):
                             feats, fmt = pf.read_parcel_file(up.name, up.getvalue(), site)
                         st.session_state["signal_l_upload_id"] = fid
+                        ok, why = pf.parcel_check(feats) if feats else (False, "")
                         if not feats:
                             st.warning("The file was read, but none of its parcels touch the site. Check that it covers this "
                                        "county and has a .prj (coordinate system) file.")
+                        elif not ok:
+                            st.error(f"This file does not look like land parcels: {why}.")
                         else:
                             loaded = (feats, f"Uploaded {fmt}: {up.name}", False)
                     except Exception as exc:
@@ -836,7 +840,7 @@ def _render_parcel_sources(site, county_full, state_name, open_=False):
         if loaded:
             feats, src, trunc = loaded
             st.session_state["signal_l_extra"] = {"geom": site["geometry"], "parcels": pf.to_parcels(feats, src),
-                                                  "source": src, "truncated": trunc}
+                                                  "source": src, "truncated": trunc, "v": 2}
             st.session_state["signal_l_result"] = None
             st.success(f"{len(feats)} parcel(s) loaded from {src}.")
             st.rerun()
