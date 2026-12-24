@@ -336,10 +336,38 @@ def _parcel_sublayer(service_url):
         if lyr.get("geometryType") in (None, "esriGeometryPolygon") and ("parcel" in nm or "tax" in nm or "propert" in nm):
             best = lyr
             break
-    best = best or next((l for l in layers if l.get("geometryType") == "esriGeometryPolygon"), layers[0] if layers else None)
     if best is None:
-        raise ValueError("no layers found in this service")
+        raise ValueError("no parcel layer in this service (no layer named parcel / tax / property); paste the "
+                         "parcel layer's own link ending in /0, /1 …")
     return f"{service_url}/{best['id']}"
+
+
+NOT_PARCEL_WORDS = ("stream", "buffer", "flood", "wetland", "hydro", "river", "riparian", "creek", "soil", "contour",
+                    "watershed", "basin", "road", "centerline", "easement", "zoning", "landcover", "land cover", "fema")
+
+
+def _compactness(rings):
+    r = rings[0]
+    area = abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(r, r[1:] + r[:1]))) / 2.0
+    per = sum(math.hypot(x2 - x1, y2 - y1) for (x1, y1), (x2, y2) in zip(r, r[1:] + r[:1]))
+    return 4 * math.pi * area / (per * per) if per else 0.0
+
+
+def parcel_check(features):
+    """Is this really a parcel layer? Needs owner or parcel-number fields on most features and
+    reasonably compact shapes (stream buffers and road strips are long and thin). Returns (ok, why)."""
+    if not features:
+        return False, "no features at the site"
+    sample = features[:300]
+    with_id = sum(1 for a, _ in sample if (lambda m: m.get("owner") or m.get("apn"))(map_attributes(a)))
+    if with_id < max(1, 0.5 * len(sample)):
+        return False, ("this layer has no owner or parcel-number (APN) fields, so it is not a parcel layer "
+                       f"(fields: {', '.join(list(sample[0][0].keys())[:8])})")
+    comp = sorted(_compactness(r) for _, r in sample if r)
+    med = comp[len(comp) // 2] if comp else 1
+    if med < 0.04:
+        return False, "the shapes are long, thin strips (streams or roads), not land parcels"
+    return True, ""
 
 
 def layer_features(url, site):
@@ -349,6 +377,10 @@ def layer_features(url, site):
     out = [(f.get("attributes") or {}, f["geometry"]["parts"]) for f in feats
            if f.get("geometry") and f["geometry"].get("kind") == "polygon" and f["geometry"].get("parts")
            and keep(f["geometry"]["parts"])]
+    if out:
+        ok, why = parcel_check(out)
+        if not ok:
+            raise ValueError(why)
     return out, truncated
 
 
@@ -366,6 +398,9 @@ def discover_layers(site, county="", state=""):
             for it in r.json().get("results") or []:
                 url = it.get("url") or ""
                 if not url or any(x["url"] == url for x in found):
+                    continue
+                title = str(it.get("title") or "").lower()
+                if any(w in title for w in NOT_PARCEL_WORDS):
                     continue
                 ext = it.get("extent") or []
                 if ext and len(ext) == 2:   # skip national / statewide items much bigger than a county
