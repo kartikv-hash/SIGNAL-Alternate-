@@ -727,6 +727,12 @@ def _map(site, parcels):
                      attr="Esri World Imagery", name="Satellite").add_to(m)
     folium.TileLayer("OpenStreetMap", name="Street map").add_to(m)
     Fullscreen(position="topright").add_to(m)
+    try:
+        import signal_parcel_files as pf
+        pf.add_regrid_tiles(m)
+    except Exception:
+        pass
+    label_ok = len(parcels) <= 150
     for p in parcels:
         tip = f"{p.get('apn') or 'No APN'} · {p.get('owner') or 'Owner not returned'} · {p.get('acres') or '?'} ac"
         pop = (f"<b>APN {html.escape(str(p.get('apn') or ''))}</b><br>{html.escape(str(p.get('owner') or ''))}<br>"
@@ -743,6 +749,8 @@ def _map(site, parcels):
             folium.CircleMarker([cy, cx], radius=9, color="#FFFFFF", weight=2, fill=True, fill_color=p["color"],
                                 fill_opacity=0.9, tooltip=tip, popup=folium.Popup(pop, max_width=300)).add_to(m)
         else:
+            continue
+        if not label_ok and (p.get("in_site_acres") or 0) < 40:
             continue
         folium.Marker([cy, cx], icon=folium.DivIcon(html=f'<div style="font:700 11px Arial;color:#fff;text-shadow:0 0 3px #000;'
                                                          f'white-space:nowrap">{html.escape(str(p.get("apn") or "")[:22])}</div>')).add_to(m)
@@ -860,6 +868,12 @@ def _parcel_kmz_button(dd, site, res, parcels):
 
 
 @_cache(ttl=7 * 24 * 3600, show_spinner=False)
+def _cached_regrid(geom_json, token):
+    import signal_parcel_files as pf
+    return pf.regrid_parcels(sg.make_site(json.loads(geom_json)), token)
+
+
+@_cache(ttl=7 * 24 * 3600, show_spinner=False)
 def _cached_ownership(geom_json, bbox, centroid, acres, version=2):
     site = {"geometry": json.loads(geom_json), "bbox": tuple(bbox), "centroid": tuple(centroid), "acres": acres}
     return land_ownership(site)
@@ -961,12 +975,16 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
     nass_key = _secret("NASS_API_KEY")
 
     has_state = state_code in STATE_LAYERS
+    import signal_parcel_files as pf
+    regrid = pf.regrid_token()
     c1, c2, c3 = st.columns([1.4, 1, 1])
     with c1:
         st.caption(("Parcels from **" + STATE_LAYERS[state_code]["source"] + "** (free, with boundaries)"
                     + (", enriched with Parceled" if key else "") + ".") if has_state else
-                   ("Parcels from **Parceled**, checked at points spread across the whole site." if key else
-                    "No free statewide parcel layer for this state; add **PARCELED_API_KEY** in Streamlit Secrets."))
+                   ("Parcels from **Regrid** (nationwide parcel outlines with owner details)." if regrid else
+                    "Parcels from **Parceled**, checked at points spread across the whole site." if key else
+                    "No free statewide parcel layer for this state; add **REGRID_API_KEY** (nationwide parcels) in "
+                    "Streamlit Secrets, or load a county parcel file below."))
     with c2:
         enrich = st.toggle("Use Parceled" + (" too" if has_state else ""), value=bool(key) and not has_state,
                            disabled=not key, key="signal_l_enrich",
@@ -999,6 +1017,16 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
                     notes.append("The parcel layer returned its maximum number of records; very large sites may be missing parcels.")
             except Exception as exc:
                 notes.append(f"Statewide parcel layer unavailable: {str(exc)[:140]}")
+        if not parcels and regrid and not (st.session_state.get("signal_l_extra") or {}).get("parcels"):
+            try:
+                with st.spinner("Loading every parcel inside the site from Regrid…"):
+                    feats, rinfo = _cached_regrid(json.dumps(site["geometry"]), regrid)
+                parcels = pf.to_parcels(feats, "Regrid")
+                source.append(f"Regrid Parcel API ({len(parcels)} parcels)")
+                if not rinfo.get("complete"):
+                    notes.append("Regrid: the site is very large, so not every piece was searched; some parcels may be missing.")
+            except Exception as exc:
+                notes.append(f"Regrid: {str(exc)[:180]}")
         use_parceled = key and lookup_parcel is not None and (enrich or not parcels)
         if has_state and not parcels and key and not enrich:
             notes.append("The statewide layer returned no parcels, so Parceled was used instead.")
@@ -1067,7 +1095,7 @@ def render_signal_l(site, dd, lookup_parcel=None, api_key=""):
         if not has_state and not key:
             st.info(f"Parcels need a parcel source. {state_name or 'This state'} has no free statewide parcel layer: use "
                     "**Add parcels from a county file or GIS layer** above (upload the county's parcel file, paste its "
-                    "public parcel-layer link, or search for one), or add **PARCELED_API_KEY** in Streamlit Secrets. "
+                    "public parcel-layer link, or search for one), or add **REGRID_API_KEY** (nationwide parcels) in Streamlit Secrets. "
                     "Land ownership and land cost below work without parcels.")
         else:
             st.warning("No parcels were returned for this site. Land ownership and land cost below still apply.")
