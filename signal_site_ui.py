@@ -386,6 +386,11 @@ def results_map(dd):
         layer.add_to(m)
     _site_layer(site).add_to(m)
     MeasureControl(position="topleft", primary_length_unit="miles").add_to(m)
+    try:
+        import signal_parcel_files as pf
+        pf.add_regrid_tiles(m, show=False)   # nationwide parcel lines, switch on in the layer list
+    except Exception:
+        pass
     folium.LayerControl(collapsed=False).add_to(m)
     minx, miny, maxx, maxy = site["bbox"]
     pad = 0.03
